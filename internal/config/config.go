@@ -13,6 +13,14 @@ import (
 type Config struct {
 	Security SecurityConfig `toml:"security"`
 	Packages PackagesConfig `toml:"packages"`
+	Daemon   DaemonConfig   `toml:"daemon"`
+}
+
+type DaemonConfig struct {
+	Interval         string `toml:"interval"`
+	Port             int    `toml:"port"`
+	NotifyOnCVEs     bool   `toml:"notify_on_cves"`
+	NotifyOnOutdated bool   `toml:"notify_on_outdated"`
 }
 
 type SecurityConfig struct {
@@ -34,6 +42,12 @@ func DefaultConfig() Config {
 		Packages: PackagesConfig{
 			Pinned:          []string{},
 			IgnoredManagers: []string{"cpan"},
+		},
+		Daemon: DaemonConfig{
+			Interval:         "1h",
+			Port:             9099,
+			NotifyOnCVEs:     true,
+			NotifyOnOutdated: true,
 		},
 	}
 }
@@ -61,6 +75,14 @@ func Load() (Config, error) {
 	_, err := toml.DecodeFile(path, &cfg)
 	if err != nil {
 		return DefaultConfig(), err
+	}
+
+	cfg.Daemon.Interval = strings.TrimSpace(cfg.Daemon.Interval)
+	if cfg.Daemon.Interval == "" {
+		cfg.Daemon.Interval = "1h"
+	}
+	if cfg.Daemon.Port <= 0 {
+		cfg.Daemon.Port = 9099
 	}
 
 	return cfg, nil
@@ -117,6 +139,13 @@ func (c Config) MeetsMinSeverity(sev string) bool {
 func Save(cfg Config) error {
 	cfg.Packages.Pinned = normalizeList(cfg.Packages.Pinned)
 	cfg.Packages.IgnoredManagers = normalizeList(cfg.Packages.IgnoredManagers)
+	cfg.Daemon.Interval = strings.TrimSpace(cfg.Daemon.Interval)
+	if cfg.Daemon.Interval == "" {
+		cfg.Daemon.Interval = "1h"
+	}
+	if cfg.Daemon.Port <= 0 {
+		cfg.Daemon.Port = 9099
+	}
 
 	path := ConfigPath()
 	dir := filepath.Dir(path)

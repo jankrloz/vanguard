@@ -430,3 +430,157 @@ func TestConfigEndpoints(t *testing.T) {
 		t.Fatalf("POST /api/config invalid severity = %d, want 400: %s", w.Code, w.Body.String())
 	}
 }
+
+func TestTauriOriginCORS(t *testing.T) {
+	srv := New(Config{})
+
+	allowed := []string{
+		"tauri://localhost",
+		"tauri://localhost:1420",
+		"http://tauri.localhost",
+		"https://tauri.localhost",
+		"http://tauri.localhost:1420",
+		"https://tauri.localhost:8443",
+		"http://127.0.0.1:5173",
+	}
+	for _, origin := range allowed {
+		req := httptest.NewRequest(http.MethodOptions, "/api/status", nil)
+		req.Header.Set("Origin", origin)
+		w := httptest.NewRecorder()
+		srv.ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Errorf("OPTIONS /api/status Origin=%q = %d, want 200", origin, w.Code)
+		}
+		if got := w.Header().Get("Access-Control-Allow-Origin"); got != origin {
+			t.Errorf("Access-Control-Allow-Origin for %q = %q, want %q", origin, got, origin)
+		}
+	}
+
+	denied := []string{
+		"tauri://evil.com",
+		"http://tauri.localhost.evil.com",
+		"https://evil-tauri.localhost",
+		"https://example.com",
+	}
+	for _, origin := range denied {
+		req := httptest.NewRequest(http.MethodGet, "/api/status", nil)
+		req.Header.Set("Origin", origin)
+		w := httptest.NewRecorder()
+		srv.ServeHTTP(w, req)
+		if w.Code != http.StatusForbidden {
+			t.Errorf("GET /api/status Origin=%q = %d, want 403", origin, w.Code)
+		}
+	}
+}
+
+func TestCachedOutdatedStatusAndScanCompleteSSE(t *testing.T) {
+	scanner := &mockScanner{
+		result: &domain.ScanResult{
+			Packages: []domain.Package{
+				{ID: "brew:jq", Name: "jq", Manager: "brew", CurrentVersion: "1.7", LatestVersion: "1.7.1", Safe: true},
+			},
+			Summary: domain.ScanSummary{TotalPackages: 1, SafeCount: 1},
+		},
+	}
+	srv := New(Config{
+		Version: "0.5.0",
+		Scanner: scanner,
+	})
+
+	// Subscribe to SSE events
+	eventCh := make(chan domain.UpgradeEvent, 16)
+	srv.clientsMu.Lock()
+	srv.clients[eventCh] = struct{}{}
+	srv.clientsMu.Unlock()
+	defer func() {
+		srv.clientsMu.Lock()
+		delete(srv.clients, eventCh)
+		srv.clientsMu.Unlock()
+	}()
+
+	// Before any scan, /api/outdated?cached=true returns empty 200 without invoking scanner
+	req := httptest.NewRequest(http.MethodGet, "/api/outdated?cached=true", nil)
+	w := httptest.NewRecorder()
+	srv.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("GET /api/outdated?cached=true = %d, want 200", w.Code)
+	}
+	if scanner.scanCount != 0 {
+		t.Fatalf("expected scanCount=0 for cached=true before scan, got %d", scanner.scanCount)
+	}
+	var emptyRes domain.ScanResult
+	if err := json.Unmarshal(w.Body.Bytes(), &emptyRes); err != nil {
+		t.Fatalf("decode empty cached result: %v", err)
+	}
+	if emptyRes.Packages == nil || len(emptyRes.Packages) != 0 {
+		t.Fatalf("expected non-nil empty Packages slice, got %+v", emptyRes.Packages)
+	}
+
+	// /api/status initially reports has_cached_scan=false
+	req = httptest.NewRequest(http.MethodGet, "/api/status", nil)
+	w = httptest.NewRecorder()
+	srv.ServeHTTP(w, req)
+	var status map[string]interface{}
+	if err := json.Unmarshal(w.Body.Bytes(), &status); err != nil {
+		t.Fatalf("decode status: %v", err)
+	}
+	if status["has_cached_scan"] != false {
+		t.Fatalf("expected has_cached_scan=false, got %v", status["has_cached_scan"])
+	}
+
+	// Seed cached result + daemon metadata
+	scannedAt := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
+	nextScan := scannedAt.Add(1 * time.Hour)
+	srv.SetCachedResult(&domain.ScanResult{
+		Packages: []domain.Package{{ID: "npm:vite", Name: "vite", Manager: "npm"}},
+		Summary:  domain.ScanSummary{TotalPackages: 1},
+	}, scannedAt)
+	srv.SetDaemonMeta(nextScan, "1h0m0s")
+
+	req = httptest.NewRequest(http.MethodGet, "/api/status", nil)
+	w = httptest.NewRecorder()
+	srv.ServeHTTP(w, req)
+	if err := json.Unmarshal(w.Body.Bytes(), &status); err != nil {
+		t.Fatalf("decode status after seed: %v", err)
+	}
+	if status["has_cached_scan"] != true {
+		t.Fatalf("expected has_cached_scan=true, got %v", status["has_cached_scan"])
+	}
+	if status["last_scan_at"] != scannedAt.Format(time.RFC3339) {
+		t.Fatalf("last_scan_at = %v, want %s", status["last_scan_at"], scannedAt.Format(time.RFC3339))
+	}
+	if status["next_scan_at"] != nextScan.Format(time.RFC3339) {
+		t.Fatalf("next_scan_at = %v, want %s", status["next_scan_at"], nextScan.Format(time.RFC3339))
+	}
+	if status["daemon_interval"] != "1h0m0s" {
+		t.Fatalf("daemon_interval = %v, want 1h0m0s", status["daemon_interval"])
+	}
+
+	// /api/outdated?cached=true returns seeded cache without calling scanner
+	req = httptest.NewRequest(http.MethodGet, "/api/outdated?cached=true", nil)
+	w = httptest.NewRecorder()
+	srv.ServeHTTP(w, req)
+	if scanner.scanCount != 0 {
+		t.Fatalf("expected scanCount=0 for cached=true after seed, got %d", scanner.scanCount)
+	}
+	var seededRes domain.ScanResult
+	if err := json.Unmarshal(w.Body.Bytes(), &seededRes); err != nil || len(seededRes.Packages) != 1 || seededRes.Packages[0].ID != "npm:vite" {
+		t.Fatalf("unexpected seeded cached result: %+v, err=%v", seededRes, err)
+	}
+
+	// /api/outdated?refresh=true runs fresh scan and broadcasts SSE scan_complete
+	req = httptest.NewRequest(http.MethodGet, "/api/outdated?refresh=true", nil)
+	w = httptest.NewRecorder()
+	srv.ServeHTTP(w, req)
+	if w.Code != http.StatusOK || scanner.scanCount != 1 {
+		t.Fatalf("refresh scan failed: code=%d scanCount=%d", w.Code, scanner.scanCount)
+	}
+	select {
+	case ev := <-eventCh:
+		if ev.Type != "scan_complete" || ev.Status != "ok" {
+			t.Fatalf("expected scan_complete ok event, got %+v", ev)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for scan_complete SSE event")
+	}
+}

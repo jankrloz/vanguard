@@ -52,16 +52,19 @@ type Config struct {
 }
 
 type Server struct {
-	cfg        Config
-	mux        *http.ServeMux
-	clientsMu  sync.Mutex
-	clients    map[chan domain.UpgradeEvent]struct{}
-	lastResult *domain.ScanResult
-	resultMu   sync.RWMutex
-	scanMu     sync.Mutex
-	opMu       sync.Mutex
-	opCancel   context.CancelFunc
-	opRunning  bool
+	cfg            Config
+	mux            *http.ServeMux
+	clientsMu      sync.Mutex
+	clients        map[chan domain.UpgradeEvent]struct{}
+	lastResult     *domain.ScanResult
+	lastScanAt     time.Time
+	nextScanAt     time.Time
+	daemonInterval string
+	resultMu       sync.RWMutex
+	scanMu         sync.Mutex
+	opMu           sync.Mutex
+	opCancel       context.CancelFunc
+	opRunning      bool
 }
 
 func New(cfg Config) *Server {
@@ -125,10 +128,20 @@ func isLoopbackHost(hostPort string) bool {
 
 func isTrustedOrigin(origin string) bool {
 	u, err := url.Parse(origin)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+	if err != nil {
 		return false
 	}
-	return isLoopbackHost(u.Host) && u.Hostname() != "example.com"
+	host := strings.ToLower(u.Hostname())
+	if u.Scheme == "tauri" {
+		return host == "localhost"
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return false
+	}
+	if host == "tauri.localhost" {
+		return true
+	}
+	return isLoopbackHost(u.Host) && host != "example.com"
 }
 
 func writeJSONError(w http.ResponseWriter, msg string, code int) {
@@ -170,7 +183,24 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mux.ServeHTTP(w, r)
 }
 
-func (s *Server) broadcastEvent(event domain.UpgradeEvent) {
+// SetCachedResult updates the cached scan result and last scan timestamp.
+func (s *Server) SetCachedResult(res *domain.ScanResult, scannedAt time.Time) {
+	s.resultMu.Lock()
+	defer s.resultMu.Unlock()
+	s.lastResult = res
+	s.lastScanAt = scannedAt
+}
+
+// SetDaemonMeta updates daemon scheduling metadata exposed by /api/status.
+func (s *Server) SetDaemonMeta(nextScan time.Time, interval string) {
+	s.resultMu.Lock()
+	defer s.resultMu.Unlock()
+	s.nextScanAt = nextScan
+	s.daemonInterval = interval
+}
+
+// BroadcastEvent pushes an event to all active SSE subscribers.
+func (s *Server) BroadcastEvent(event domain.UpgradeEvent) {
 	s.clientsMu.Lock()
 	defer s.clientsMu.Unlock()
 
@@ -182,6 +212,10 @@ func (s *Server) broadcastEvent(event domain.UpgradeEvent) {
 	}
 }
 
+func (s *Server) broadcastEvent(event domain.UpgradeEvent) {
+	s.BroadcastEvent(event)
+}
+
 func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	sudoActive := exec.Command("sudo", "-n", "true").Run() == nil
 
@@ -190,12 +224,32 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		version = "0.5.0"
 	}
 
+	s.resultMu.RLock()
+	hasCached := s.lastResult != nil
+	lastScanAt := s.lastScanAt
+	nextScanAt := s.nextScanAt
+	daemonInterval := s.daemonInterval
+	s.resultMu.RUnlock()
+
+	lastScanStr := ""
+	if !lastScanAt.IsZero() {
+		lastScanStr = lastScanAt.UTC().Format(time.RFC3339)
+	}
+	nextScanStr := ""
+	if !nextScanAt.IsZero() {
+		nextScanStr = nextScanAt.UTC().Format(time.RFC3339)
+	}
+
 	resp := map[string]interface{}{
-		"status":      "ok",
-		"version":     version,
-		"sudo_active": sudoActive,
-		"platform":    runtime.GOOS,
-		"timestamp":   time.Now().Format(time.RFC3339),
+		"status":          "ok",
+		"version":         version,
+		"sudo_active":     sudoActive,
+		"platform":        runtime.GOOS,
+		"timestamp":       time.Now().Format(time.RFC3339),
+		"last_scan_at":    lastScanStr,
+		"next_scan_at":    nextScanStr,
+		"daemon_interval": daemonInterval,
+		"has_cached_scan": hasCached,
 	}
 
 	w.Header().Set("Content-Type", "application/json")
@@ -203,6 +257,18 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleOutdated(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Query().Get("cached") == "true" {
+		s.resultMu.RLock()
+		cached := s.lastResult
+		s.resultMu.RUnlock()
+		if cached == nil {
+			cached = &domain.ScanResult{Packages: []domain.Package{}}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(cached)
+		return
+	}
+
 	if s.cfg.Scanner == nil {
 		http.Error(w, `{"error": "scanner not configured"}`, http.StatusInternalServerError)
 		return
@@ -249,7 +315,14 @@ func (s *Server) handleOutdated(w http.ResponseWriter, r *http.Request) {
 
 	s.resultMu.Lock()
 	s.lastResult = res
+	s.lastScanAt = time.Now()
 	s.resultMu.Unlock()
+
+	s.BroadcastEvent(domain.UpgradeEvent{
+		Type:    "scan_complete",
+		Message: fmt.Sprintf("Scan complete: %d outdated packages (%d CVEs)", res.Summary.TotalPackages, res.Summary.SecurityFixCount),
+		Status:  "ok",
+	})
 
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(res)

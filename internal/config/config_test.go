@@ -1,6 +1,8 @@
 package config
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -129,5 +131,76 @@ func TestConfigSaveDeduplicatesAndTrims(t *testing.T) {
 		if reloaded.Packages.IgnoredManagers[i] != wantIgnored[i] {
 			t.Fatalf("IgnoredManagers[%d] = %q, want %q", i, reloaded.Packages.IgnoredManagers[i], wantIgnored[i])
 		}
+	}
+}
+
+func TestDaemonConfigDefaultsAndMigration(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("VANGUARD_CONFIG_DIR", dir)
+
+	def := DefaultConfig()
+	if def.Daemon.Interval != "1h" || def.Daemon.Port != 9099 || !def.Daemon.NotifyOnCVEs || !def.Daemon.NotifyOnOutdated {
+		t.Fatalf("unexpected DefaultConfig().Daemon: %+v", def.Daemon)
+	}
+
+	// Simulate legacy config.toml without [daemon] section
+	legacyTOML := `[security]
+min_severity = "CRITICAL"
+auto_select_cve = false
+
+[packages]
+pinned = ["brew:node"]
+ignored_managers = ["cpan"]
+`
+	if err := os.WriteFile(filepath.Join(dir, "config.toml"), []byte(legacyTOML), 0600); err != nil {
+		t.Fatalf("write legacy config: %v", err)
+	}
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load legacy config: %v", err)
+	}
+	if cfg.Daemon.Interval != "1h" || cfg.Daemon.Port != 9099 || !cfg.Daemon.NotifyOnCVEs || !cfg.Daemon.NotifyOnOutdated {
+		t.Fatalf("expected daemon defaults when [daemon] omitted, got %+v", cfg.Daemon)
+	}
+	if cfg.Security.MinSeverity != "CRITICAL" || cfg.Security.AutoSelectCVE {
+		t.Fatalf("expected legacy security settings preserved, got %+v", cfg.Security)
+	}
+
+	// Simulate partial [daemon] section with empty interval and non-positive port
+	partialTOML := `[daemon]
+interval = "   "
+port = 0
+notify_on_cves = false
+notify_on_outdated = true
+`
+	if err := os.WriteFile(filepath.Join(dir, "config.toml"), []byte(partialTOML), 0600); err != nil {
+		t.Fatalf("write partial config: %v", err)
+	}
+
+	cfg, err = Load()
+	if err != nil {
+		t.Fatalf("Load partial config: %v", err)
+	}
+	if cfg.Daemon.Interval != "1h" || cfg.Daemon.Port != 9099 {
+		t.Fatalf("expected fallback interval=1h port=9099, got %+v", cfg.Daemon)
+	}
+	if cfg.Daemon.NotifyOnCVEs || !cfg.Daemon.NotifyOnOutdated {
+		t.Fatalf("expected explicit notify flags preserved, got %+v", cfg.Daemon)
+	}
+
+	// Explicit custom values should round-trip cleanly
+	cfg.Daemon.Interval = "30m"
+	cfg.Daemon.Port = 9199
+	cfg.Daemon.NotifyOnOutdated = false
+	if err := Save(cfg); err != nil {
+		t.Fatalf("Save custom daemon config: %v", err)
+	}
+	reloaded, err := Load()
+	if err != nil {
+		t.Fatalf("Load custom daemon config: %v", err)
+	}
+	if reloaded.Daemon.Interval != "30m" || reloaded.Daemon.Port != 9199 || reloaded.Daemon.NotifyOnCVEs || reloaded.Daemon.NotifyOnOutdated {
+		t.Fatalf("unexpected reloaded daemon config: %+v", reloaded.Daemon)
 	}
 }
