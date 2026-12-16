@@ -79,6 +79,9 @@ func ReadRecent(limit int) ([]Entry, error) {
 			entries = append(entries, e)
 		}
 	}
+	if err := scanner.Err(); err != nil {
+		return nil, err
+	}
 
 	// Reverse to show newest first
 	for i, j := 0, len(entries)-1; i < j; i, j = i+1, j-1 {

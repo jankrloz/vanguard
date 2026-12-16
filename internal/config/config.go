@@ -66,7 +66,58 @@ func Load() (Config, error) {
 	return cfg, nil
 }
 
+func normalizeList(items []string) []string {
+	seen := make(map[string]struct{}, len(items))
+	cleaned := make([]string, 0, len(items))
+	for _, item := range items {
+		trimmed := strings.TrimSpace(item)
+		if trimmed == "" {
+			continue
+		}
+		if _, ok := seen[trimmed]; ok {
+			continue
+		}
+		seen[trimmed] = struct{}{}
+		cleaned = append(cleaned, trimmed)
+	}
+	return cleaned
+}
+
+// SeverityRank returns an ordered severity rank where CRITICAL < HIGH < MEDIUM < LOW.
+// "MODERATE" is normalized to "MEDIUM"; unknown values rank lowest.
+func SeverityRank(sev string) int {
+	switch strings.ToUpper(strings.TrimSpace(sev)) {
+	case "CRITICAL":
+		return 0
+	case "HIGH":
+		return 1
+	case "MEDIUM", "MODERATE":
+		return 2
+	case "LOW":
+		return 3
+	default:
+		return 4
+	}
+}
+
+// MeetsMinSeverity reports whether sev is at least as severe as c.Security.MinSeverity.
+// Unrecognized MinSeverity values default to "HIGH".
+func (c Config) MeetsMinSeverity(sev string) bool {
+	sevRank := SeverityRank(sev)
+	if sevRank >= 4 {
+		return false
+	}
+	minSev := c.Security.MinSeverity
+	if SeverityRank(minSev) >= 4 {
+		minSev = "HIGH"
+	}
+	return sevRank <= SeverityRank(minSev)
+}
+
 func Save(cfg Config) error {
+	cfg.Packages.Pinned = normalizeList(cfg.Packages.Pinned)
+	cfg.Packages.IgnoredManagers = normalizeList(cfg.Packages.IgnoredManagers)
+
 	path := ConfigPath()
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0700); err != nil {
@@ -83,10 +134,15 @@ func Save(cfg Config) error {
 }
 
 func (c *Config) TogglePin(pkgID string) (bool, error) {
+	pkgID = strings.TrimSpace(pkgID)
+	if pkgID == "" {
+		return false, nil
+	}
+
 	isPinned := false
 	var updated []string
 
-	for _, p := range c.Packages.Pinned {
+	for _, p := range normalizeList(c.Packages.Pinned) {
 		if p == pkgID {
 			isPinned = true
 		} else {

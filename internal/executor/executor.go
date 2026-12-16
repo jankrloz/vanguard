@@ -483,13 +483,12 @@ func (e *Executor) ExecuteUpgrades(ctx context.Context, pkgs []domain.Package, o
 		err := e.executeWithSilentFallback(ctx, mgr, names, onEvent)
 		if err == nil {
 			succeededPackages += len(pkgList)
-			onEvent(domain.UpgradeEvent{
-				Type:    "package_done",
-				Package: mgr,
-				Status:  "ok",
-				Message: fmt.Sprintf("[%s] successfully upgraded (%d/%d)", mgr, len(pkgList), len(pkgList)),
-			})
 			for _, p := range pkgList {
+				onEvent(domain.UpgradeEvent{
+					Type:    "package_result",
+					Package: p.ID,
+					Status:  "ok",
+				})
 				_ = history.Append(history.Entry{
 					Timestamp:   time.Now(),
 					PackageID:   p.ID,
@@ -499,6 +498,12 @@ func (e *Executor) ExecuteUpgrades(ctx context.Context, pkgs []domain.Package, o
 					Status:      "ok",
 				})
 			}
+			onEvent(domain.UpgradeEvent{
+				Type:    "package_done",
+				Package: mgr,
+				Status:  "ok",
+				Message: fmt.Sprintf("[%s] successfully upgraded (%d/%d)", mgr, len(pkgList), len(pkgList)),
+			})
 			continue
 		}
 
@@ -510,10 +515,19 @@ func (e *Executor) ExecuteUpgrades(ctx context.Context, pkgs []domain.Package, o
 			mgrFailed := 0
 			var lastErr error
 			for _, p := range pkgList {
+				if ctx.Err() != nil {
+					onEvent(domain.UpgradeEvent{
+						Type:    "error",
+						Message: "Upgrade canceled by user",
+					})
+					return ctx.Err()
+				}
 				pkgErr := e.executeWithSilentFallback(ctx, mgr, []string{p.Name}, onEvent)
 				pkgStatus := "ok"
+				errMsg := ""
 				if pkgErr != nil {
 					pkgStatus = "failed"
+					errMsg = capErrorMessage(pkgErr.Error(), maxErrorMessageLen)
 					mgrFailed++
 					failedPackages++
 					lastErr = pkgErr
@@ -521,6 +535,12 @@ func (e *Executor) ExecuteUpgrades(ctx context.Context, pkgs []domain.Package, o
 					mgrSucceeded++
 					succeededPackages++
 				}
+				onEvent(domain.UpgradeEvent{
+					Type:    "package_result",
+					Package: p.ID,
+					Status:  pkgStatus,
+					Message: errMsg,
+				})
 				_ = history.Append(history.Entry{
 					Timestamp:   time.Now(),
 					PackageID:   p.ID,
@@ -528,6 +548,7 @@ func (e *Executor) ExecuteUpgrades(ctx context.Context, pkgs []domain.Package, o
 					FromVersion: p.CurrentVersion,
 					ToVersion:   p.LatestVersion,
 					Status:      pkgStatus,
+					Message:     errMsg,
 				})
 			}
 			if mgrFailed == 0 {
@@ -549,13 +570,14 @@ func (e *Executor) ExecuteUpgrades(ctx context.Context, pkgs []domain.Package, o
 		}
 
 		failedPackages += len(pkgList)
-		onEvent(domain.UpgradeEvent{
-			Type:    "package_done",
-			Package: mgr,
-			Status:  "failed",
-			Message: fmt.Sprintf("[%s] failed: %v", mgr, err),
-		})
+		errMsg := capErrorMessage(err.Error(), maxErrorMessageLen)
 		for _, p := range pkgList {
+			onEvent(domain.UpgradeEvent{
+				Type:    "package_result",
+				Package: p.ID,
+				Status:  "failed",
+				Message: errMsg,
+			})
 			_ = history.Append(history.Entry{
 				Timestamp:   time.Now(),
 				PackageID:   p.ID,
@@ -563,8 +585,15 @@ func (e *Executor) ExecuteUpgrades(ctx context.Context, pkgs []domain.Package, o
 				FromVersion: p.CurrentVersion,
 				ToVersion:   p.LatestVersion,
 				Status:      "failed",
+				Message:     errMsg,
 			})
 		}
+		onEvent(domain.UpgradeEvent{
+			Type:    "package_done",
+			Package: mgr,
+			Status:  "failed",
+			Message: fmt.Sprintf("[%s] failed: %v", mgr, err),
+		})
 	}
 
 	if failedPackages > 0 {
@@ -616,8 +645,10 @@ func (e *Executor) ExecuteTopgrade(ctx context.Context, args []string, onEvent E
 	err = e.runStreamingCommand(cmd, onEvent)
 
 	status := "ok"
+	var errMsg string
 	if err != nil {
 		status = "failed"
+		errMsg = capErrorMessage(err.Error(), maxErrorMessageLen)
 		onEvent(domain.UpgradeEvent{
 			Type:    "package_done",
 			Package: "topgrade",
@@ -640,7 +671,16 @@ func (e *Executor) ExecuteTopgrade(ctx context.Context, args []string, onEvent E
 		FromVersion: "sweep",
 		ToVersion:   "latest",
 		Status:      status,
+		Message:     errMsg,
 	})
+
+	if err != nil {
+		onEvent(domain.UpgradeEvent{
+			Type:    "error",
+			Message: fmt.Sprintf("Topgrade sweep failed: %s", errMsg),
+		})
+		return err
+	}
 
 	onEvent(domain.UpgradeEvent{
 		Type:    "complete",
@@ -859,6 +899,74 @@ func isNoisyBoxLine(s string) bool {
 	return false
 }
 
+const maxErrorMessageLen = 240
+
+func capErrorMessage(msg string, maxLen int) string {
+	msg = strings.Join(strings.Fields(strings.TrimSpace(msg)), " ")
+	if maxLen <= 0 || len(msg) <= maxLen {
+		return msg
+	}
+	if maxLen <= 3 {
+		return msg[:maxLen]
+	}
+	limit := maxLen - 3
+	cut := 0
+	for i := range msg {
+		if i > limit {
+			break
+		}
+		cut = i
+	}
+	if cut == 0 {
+		for i := range msg {
+			if i > 0 {
+				return msg[:i]
+			}
+		}
+		return ""
+	}
+	return strings.TrimRight(msg[:cut], " ") + "..."
+}
+
+func isInformativeErrorLine(trimmed string) bool {
+	if trimmed == "" || isNoisyBoxLine(trimmed) {
+		return false
+	}
+	lower := strings.ToLower(trimmed)
+	for _, prefix := range []string{
+		"error:",
+		"error ",
+		"err_",
+		"err!",
+		"npm err!",
+		"npm error",
+		"fatal:",
+		"e: ",
+		"✗ ",
+		"✘ ",
+		"❌",
+	} {
+		if strings.HasPrefix(lower, prefix) {
+			return true
+		}
+	}
+	for _, substr := range []string{
+		" error:",
+		"permission denied",
+		"not found",
+		"no such ",
+		"could not ",
+		"unable to ",
+		"failed to ",
+		"failed with ",
+	} {
+		if strings.Contains(lower, substr) {
+			return true
+		}
+	}
+	return false
+}
+
 func (e *Executor) runStreamingCommand(cmd *exec.Cmd, onEvent EventCallback) error {
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -876,10 +984,15 @@ func (e *Executor) runStreamingCommand(cmd *exec.Cmd, onEvent EventCallback) err
 	var wg sync.WaitGroup
 	var streamErrMu sync.Mutex
 	var streamErrMsg string
+	var matchedStderrLine string
+	var matchedStdoutLine string
+	var lastStderrLine string
+	var lastStdoutLine string
 
-	streamReader := func(r io.Reader) {
+	streamReader := func(r io.Reader, isStderr bool) {
 		defer wg.Done()
 		scanner := bufio.NewScanner(r)
+		scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 		for scanner.Scan() {
 			line := scanner.Text()
 			if idx := strings.LastIndex(line, "\r"); idx != -1 {
@@ -918,6 +1031,20 @@ func (e *Executor) runStreamingCommand(cmd *exec.Cmd, onEvent EventCallback) err
 			}
 
 			if !isNoisyBoxLine(trimmed) {
+				streamErrMu.Lock()
+				if isStderr {
+					lastStderrLine = trimmed
+					if matchedStderrLine == "" && isInformativeErrorLine(trimmed) {
+						matchedStderrLine = trimmed
+					}
+				} else {
+					lastStdoutLine = trimmed
+					if matchedStdoutLine == "" && isInformativeErrorLine(trimmed) {
+						matchedStdoutLine = trimmed
+					}
+				}
+				streamErrMu.Unlock()
+
 				onEvent(domain.UpgradeEvent{
 					Type:    "log",
 					Message: trimmed,
@@ -927,20 +1054,30 @@ func (e *Executor) runStreamingCommand(cmd *exec.Cmd, onEvent EventCallback) err
 	}
 
 	wg.Add(2)
-	go streamReader(stdout)
-	go streamReader(stderr)
+	go streamReader(stdout, false)
+	go streamReader(stderr, true)
 
 	wg.Wait()
 	if err := cmd.Wait(); err != nil {
-		if streamErrMsg != "" {
-			return fmt.Errorf("%s", streamErrMsg)
+		streamErrMu.Lock()
+		defer streamErrMu.Unlock()
+		for _, candidate := range []string{
+			streamErrMsg,
+			matchedStderrLine,
+			matchedStdoutLine,
+			lastStderrLine,
+			lastStdoutLine,
+		} {
+			if candidate != "" {
+				return fmt.Errorf("%s", capErrorMessage(candidate, maxErrorMessageLen))
+			}
 		}
-		return err
+		return fmt.Errorf("%s", capErrorMessage(err.Error(), maxErrorMessageLen))
 	}
 	streamErrMu.Lock()
 	defer streamErrMu.Unlock()
 	if streamErrMsg != "" {
-		return fmt.Errorf("%s", streamErrMsg)
+		return fmt.Errorf("%s", capErrorMessage(streamErrMsg, maxErrorMessageLen))
 	}
 	return nil
 }
