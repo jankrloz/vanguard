@@ -76,6 +76,21 @@ tasks:
         fi
       - 'echo "Installed vanguard to {{.INSTALL_DIR}}/vanguard (aliases: vg, up)"'
 
+  build:mac:
+    desc: Build macOS Vanguard.app desktop and menu bar bundle via Tauri
+    deps: [build:web]
+    cmds:
+      - pnpm tauri build --bundles app
+
+  install:mac:
+    desc: Install Vanguard.app to ~/Applications/Vanguard.app
+    deps: [build:mac]
+    cmds:
+      - mkdir -p "{{.HOME}}/Applications"
+      - rm -rf "{{.HOME}}/Applications/Vanguard.app"
+      - cp -R src-tauri/target/release/bundle/macos/Vanguard.app "{{.HOME}}/Applications/Vanguard.app"
+      - 'echo "Installed Vanguard.app to {{.HOME}}/Applications/Vanguard.app"'
+
   release:build:
     desc: Cross-compile Go binaries for all release targets with embedded assets
     deps: [build:web]

@@ -100,6 +100,11 @@ export function App() {
 
     // Subscribe to SSE log stream
     const unsubscribe = subscribeToEvents((event) => {
+      if (event.type === "scan_complete") {
+        void loadData(false);
+        return;
+      }
+
       setEvents((prev) => [...prev, event]);
       setIsLogOpen(true);
 

@@ -1,6 +1,15 @@
 import type { HistoryEntry, ScanResult, SystemStatus, UpgradeEvent, VanguardConfig } from "./types";
 
-const BASE_URL = "";
+const DEFAULT_DAEMON_URL = "http://127.0.0.1:9099";
+
+function getBaseUrl(): string {
+  if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
+    return DEFAULT_DAEMON_URL;
+  }
+  return "";
+}
+
+const BASE_URL = getBaseUrl();
 
 async function extractErrorMessage(res: Response, fallback: string): Promise<string> {
   const text = await res.text().catch(() => "");

@@ -52,6 +52,7 @@ export interface UpgradeEvent {
     | "package_start"
     | "package_done"
     | "package_result"
+    | "scan_complete"
     | "complete"
     | "error";
   package?: string;
