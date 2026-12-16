@@ -64,14 +64,11 @@ export function App() {
     try {
       const scanResult = await fetchOutdated(refresh);
 
-      // Smart selection: prioritize security fixes if present.
-      const hasSecurity = (scanResult.packages || []).some((p) => p.has_vulnerability);
       const pkgs: Package[] = (scanResult.packages || []).map((p) => ({
         ...p,
-        selected: hasSecurity
-          ? Boolean(p.has_vulnerability && !p.pinned)
-          : Boolean(p.safe && !p.pinned),
+        selected: Boolean(p.selected && !p.pinned),
       }));
+      const hasSecurity = pkgs.some((p) => p.has_vulnerability);
 
       setPackages(pkgs);
       const calculatedSummary = scanResult.summary || {
