@@ -170,6 +170,68 @@ func hasVulnerabilityAtLeast(res *domain.ScanResult, minSev string) bool {
 	return false
 }
 
+func filterScanResult(res *domain.ScanResult, secOnly bool, mgrFilter string, limit int) *domain.ScanResult {
+	if res == nil {
+		return &domain.ScanResult{Packages: []domain.Package{}}
+	}
+	if !secOnly && mgrFilter == "" && limit <= 0 {
+		pkgs := res.Packages
+		if pkgs == nil {
+			pkgs = []domain.Package{}
+		}
+		return &domain.ScanResult{
+			Packages: pkgs,
+			Summary:  res.Summary,
+		}
+	}
+
+	filtered := make([]domain.Package, 0)
+	for _, p := range res.Packages {
+		if secOnly && !p.HasVulnerability {
+			continue
+		}
+		if mgrFilter != "" && !strings.EqualFold(p.Manager, mgrFilter) {
+			continue
+		}
+		filtered = append(filtered, p)
+		if limit > 0 && len(filtered) >= limit {
+			break
+		}
+	}
+
+	var summary domain.ScanSummary
+	summary.TotalPackages = len(filtered)
+	for _, p := range filtered {
+		if p.Pinned {
+			summary.PinnedCount++
+		}
+		if p.Safe {
+			summary.SafeCount++
+		}
+		if p.ChangeType == domain.ChangeMajor {
+			summary.MajorCount++
+		}
+		if p.HasVulnerability {
+			summary.SecurityFixCount++
+			switch normalizeSeverity(p.MaxSeverity) {
+			case "CRITICAL":
+				summary.CriticalCount++
+			case "HIGH":
+				summary.HighCount++
+			case "MEDIUM":
+				summary.MediumCount++
+			default:
+				summary.LowCount++
+			}
+		}
+	}
+
+	return &domain.ScanResult{
+		Packages: filtered,
+		Summary:  summary,
+	}
+}
+
 func runCheck(ctx context.Context, args []string) int {
 	fs := flag.NewFlagSet("check", flag.ExitOnError)
 	secOnly := fs.Bool("security-only", false, "Display only packages with known CVEs")
@@ -190,13 +252,14 @@ func runCheck(ctx context.Context, args []string) int {
 			fmt.Fprintf(os.Stderr, "Scan failed: %v\n", err)
 			return 1
 		}
-		data, err := json.MarshalIndent(res, "", "  ")
+		outRes := filterScanResult(res, *secOnly, *mgrFilter, *limit)
+		data, err := json.MarshalIndent(outRes, "", "  ")
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "JSON encoding failed: %v\n", err)
 			return 1
 		}
 		fmt.Println(string(data))
-		if hasVulnerabilityAtLeast(res, minSev) {
+		if hasVulnerabilityAtLeast(outRes, minSev) {
 			return 1
 		}
 		return 0
