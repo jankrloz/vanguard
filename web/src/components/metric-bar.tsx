@@ -41,8 +41,8 @@ export const MetricBar: FC<MetricBarProps> = ({
           activeFilter === "security"
             ? "bg-rose-950/50 border-rose-500"
             : summary.security_fix_count > 0
-            ? "bg-rose-950/20 border-rose-900/60 hover:border-rose-700 hover:bg-rose-950/30"
-            : "bg-zinc-900/50 border-zinc-800/80 hover:border-zinc-700 hover:bg-zinc-900/80"
+              ? "bg-rose-950/20 border-rose-900/60 hover:border-rose-700 hover:bg-rose-950/30"
+              : "bg-zinc-900/50 border-zinc-800/80 hover:border-zinc-700 hover:bg-zinc-900/80"
         }`}
       >
         <div className="flex items-center justify-between gap-1.5 w-full">
@@ -51,7 +51,9 @@ export const MetricBar: FC<MetricBarProps> = ({
               summary.security_fix_count > 0 ? "text-rose-400 font-semibold" : "text-zinc-400"
             }`}
           >
-            <ShieldAlert className={`w-3.5 h-3.5 shrink-0 ${summary.security_fix_count > 0 ? "text-rose-400" : "text-zinc-400"}`} />
+            <ShieldAlert
+              className={`w-3.5 h-3.5 shrink-0 ${summary.security_fix_count > 0 ? "text-rose-400" : "text-zinc-400"}`}
+            />
             <span className="truncate">Vulnerabilities</span>
           </span>
           {activeFilter === "security" && (
@@ -86,9 +88,11 @@ export const MetricBar: FC<MetricBarProps> = ({
                 {(summary.medium_count ?? 0) > 0 && (
                   <span className="text-amber-400">{summary.medium_count} Med</span>
                 )}
-                {summary.critical_count === 0 && summary.high_count === 0 && summary.medium_count === 0 && (
-                  <span className="text-rose-400">Action needed</span>
-                )}
+                {summary.critical_count === 0 &&
+                  summary.high_count === 0 &&
+                  summary.medium_count === 0 && (
+                    <span className="text-rose-400">Action needed</span>
+                  )}
               </div>
             )}
           </div>

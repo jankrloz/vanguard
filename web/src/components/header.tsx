@@ -1,5 +1,18 @@
 import type { FC } from "react";
-import { ShieldCheck, ShieldAlert, RefreshCw, Trash2, ArrowUpCircle, Zap, History, Loader2, ListFilter, Stethoscope, Shield } from "lucide-react";
+import {
+  ShieldCheck,
+  ShieldAlert,
+  RefreshCw,
+  Trash2,
+  ArrowUpCircle,
+  Zap,
+  History,
+  Settings,
+  Loader2,
+  ListFilter,
+  Stethoscope,
+  Shield,
+} from "lucide-react";
 import type { SystemStatus } from "../lib/types";
 import { BrandDelta } from "./brand-logo";
 
@@ -17,6 +30,7 @@ interface HeaderProps {
   onDoctor?: () => void;
   onAudit?: () => void;
   onOpenHistory: () => void;
+  onOpenSettings?: () => void;
 }
 
 export const Header: FC<HeaderProps> = ({
@@ -33,6 +47,7 @@ export const Header: FC<HeaderProps> = ({
   onDoctor,
   onAudit,
   onOpenHistory,
+  onOpenSettings,
 }) => {
   return (
     <header className="border-b border-zinc-800/80 bg-zinc-950/85 backdrop-blur-md px-3 sm:px-6 py-3 sticky top-0 z-30">
@@ -42,12 +57,16 @@ export const Header: FC<HeaderProps> = ({
           <BrandDelta size={34} className="w-8 h-8 shrink-0" />
           <div className="min-w-0">
             <div className="flex items-center gap-2">
-              <h1 className="text-sm font-semibold tracking-tight text-zinc-100 font-mono">VANGUARD</h1>
+              <h1 className="text-sm font-semibold tracking-tight text-zinc-100 font-mono">
+                VANGUARD
+              </h1>
               <span className="text-[11px] font-mono uppercase tracking-wider text-zinc-300 bg-zinc-800/80 border border-zinc-700/50 px-1.5 py-0.5 rounded">
                 {status?.version ? `v${status.version}` : "v..."}
               </span>
             </div>
-            <p className="hidden md:block text-xs text-zinc-400 truncate">Vulnerability Shield &amp; Package Controller</p>
+            <p className="hidden md:block text-xs text-zinc-400 truncate">
+              Vulnerability Shield &amp; Package Controller
+            </p>
           </div>
         </div>
 
@@ -85,6 +104,20 @@ export const Header: FC<HeaderProps> = ({
               <History className="w-3.5 h-3.5 text-zinc-400" />
               <span className="hidden lg:inline">History</span>
             </button>
+
+            {onOpenSettings && (
+              <button
+                type="button"
+                onClick={onOpenSettings}
+                disabled={isUpgrading}
+                aria-label="Open Vanguard settings"
+                title="Configure security severity threshold and ignored managers"
+                className="flex items-center gap-1.5 text-xs text-zinc-300 hover:text-zinc-100 hover:bg-zinc-800/80 px-2 sm:px-2.5 py-1.5 rounded-md transition-colors disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+              >
+                <Settings className="w-3.5 h-3.5 text-zinc-400" />
+                <span className="hidden lg:inline">Settings</span>
+              </button>
+            )}
 
             <button
               type="button"
@@ -149,7 +182,9 @@ export const Header: FC<HeaderProps> = ({
               title="Rescan system for outdated packages"
               className="flex items-center gap-1.5 text-xs text-zinc-300 hover:text-zinc-100 bg-zinc-900 hover:bg-zinc-800 border border-zinc-700/80 px-2.5 sm:px-3 py-1.5 rounded-lg transition-colors disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${isScanning ? "animate-spin text-zinc-400" : ""}`} />
+              <RefreshCw
+                className={`w-3.5 h-3.5 ${isScanning ? "animate-spin text-zinc-400" : ""}`}
+              />
               <span className="hidden sm:inline">{isScanning ? "Scanning..." : "Rescan"}</span>
             </button>
 
@@ -171,7 +206,9 @@ export const Header: FC<HeaderProps> = ({
               type="button"
               onClick={onUpgrade}
               disabled={selectedCount === 0 || isUpgrading || isScanning}
-              title={selectedCount > 0 ? "Upgrade selected packages (⌘↵)" : "Select packages to upgrade"}
+              title={
+                selectedCount > 0 ? "Upgrade selected packages (⌘↵)" : "Select packages to upgrade"
+              }
               className={`flex items-center gap-1.5 sm:gap-2 text-xs font-semibold px-3 sm:px-4 py-1.5 rounded-lg transition-all shadow-sm whitespace-nowrap ${
                 selectedCount > 0 && !isUpgrading && !isScanning
                   ? "bg-zinc-100 hover:bg-white text-zinc-950 cursor-pointer hover:shadow-zinc-500/10"
@@ -187,8 +224,8 @@ export const Header: FC<HeaderProps> = ({
                 {isUpgrading
                   ? "Upgrading..."
                   : securityCount > 0 && selectedCount === securityCount
-                  ? `Upgrade (${selectedCount} CVEs)`
-                  : `Upgrade (${selectedCount})`}
+                    ? `Upgrade (${selectedCount} CVEs)`
+                    : `Upgrade (${selectedCount})`}
               </span>
               {selectedCount > 0 && !isUpgrading && !isScanning && (
                 <kbd className="hidden md:inline text-[11px] font-mono bg-zinc-300 text-zinc-800 px-1 py-0.5 rounded font-normal">

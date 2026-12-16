@@ -46,10 +46,28 @@ export interface ScanResult {
 }
 
 export interface UpgradeEvent {
-  type: "start" | "log" | "package_start" | "package_done" | "complete" | "error";
+  type:
+    | "start"
+    | "log"
+    | "package_start"
+    | "package_done"
+    | "package_result"
+    | "complete"
+    | "error";
   package?: string;
   message: string;
   status?: "ok" | "failed" | "running";
+}
+
+export interface VanguardConfig {
+  security: {
+    min_severity: string;
+    auto_select_cve: boolean;
+  };
+  packages: {
+    pinned: string[];
+    ignored_managers: string[];
+  };
 }
 
 export interface SystemStatus {

@@ -1,9 +1,10 @@
-import { useState, useEffect, useCallback, useMemo } from "react";
+import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { Header } from "./components/header";
 import { MetricBar } from "./components/metric-bar";
 import { PackageTable } from "./components/package-table";
 import { LogDrawer } from "./components/log-drawer";
 import { HistoryModal } from "./components/history-modal";
+import { SettingsModal } from "./components/settings-modal";
 import {
   fetchStatus,
   fetchOutdated,
@@ -13,6 +14,7 @@ import {
   triggerDoctor,
   triggerAudit,
   togglePin,
+  cancelOperation,
   subscribeToEvents,
 } from "./lib/api";
 import type { Package, ScanSummary, SystemStatus, UpgradeEvent, FilterType } from "./lib/types";
@@ -34,13 +36,21 @@ export function App() {
   const [isScanning, setIsScanning] = useState(true);
   const [isUpgrading, setIsUpgrading] = useState(false);
   const [activeOperation, setActiveOperation] = useState<OperationType>(null);
+  const activeOperationRef = useRef<OperationType>(null);
   const [confirmAction, setConfirmAction] = useState<"clean" | "topgrade" | null>(null);
   const [activeManager, setActiveManager] = useState<string | null>(null);
   const [completedManagers, setCompletedManagers] = useState<Record<string, "ok" | "failed">>({});
+  const [completedPackages, setCompletedPackages] = useState<Record<string, "ok" | "failed">>({});
   const [events, setEvents] = useState<UpgradeEvent[]>([]);
   const [isLogOpen, setIsLogOpen] = useState(false);
   const [isHistoryOpen, setIsHistoryOpen] = useState(false);
+  const [isConfigOpen, setIsConfigOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const setOperation = useCallback((op: OperationType) => {
+    activeOperationRef.current = op;
+    setActiveOperation(op);
+  }, []);
 
   // Load status and packages
   const loadData = useCallback(async (refresh = false) => {
@@ -89,7 +99,7 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    loadData(false);
+    void loadData(false);
 
     // Subscribe to SSE log stream
     const unsubscribe = subscribeToEvents((event) => {
@@ -100,22 +110,33 @@ export function App() {
         setIsUpgrading(true);
         setActiveManager(null);
         setCompletedManagers({});
+        setCompletedPackages({});
       } else if (event.type === "package_start") {
         if (event.package) setActiveManager(event.package);
       } else if (event.type === "package_done") {
         if (event.package) {
+          const manager = event.package;
           setCompletedManagers((prev) => ({
             ...prev,
-            [event.package!]: event.status === "failed" ? "failed" : "ok",
+            [manager]: event.status === "failed" ? "failed" : "ok",
+          }));
+        }
+      } else if (event.type === "package_result") {
+        if (event.package) {
+          const pkgId = event.package;
+          setCompletedPackages((prev) => ({
+            ...prev,
+            [pkgId]: event.status === "failed" ? "failed" : "ok",
           }));
         }
       } else if (event.type === "complete" || event.type === "error") {
+        const finishedOp = activeOperationRef.current;
         setIsUpgrading(false);
-        setActiveOperation(null);
+        setOperation(null);
         setActiveManager(null);
-        if (event.type === "complete") {
+        if (event.type === "complete" || (event.type === "error" && finishedOp === "upgrade")) {
           setTimeout(() => {
-            loadData(true);
+            void loadData(true);
           }, 1200);
         }
       }
@@ -124,7 +145,7 @@ export function App() {
     return () => {
       unsubscribe();
     };
-  }, [loadData]);
+  }, [loadData, setOperation]);
 
   // Toggle selection
   const handleTogglePackage = (id: string) => {
@@ -135,7 +156,7 @@ export function App() {
           return { ...p, selected: !p.selected };
         }
         return p;
-      })
+      }),
     );
   };
 
@@ -155,23 +176,19 @@ export function App() {
 
   const handleSelectSafe = () => {
     if (isUpgrading) return;
-    setPackages((prev) =>
-      prev.map((p) => ({ ...p, selected: p.safe && !p.pinned }))
-    );
+    setPackages((prev) => prev.map((p) => ({ ...p, selected: p.safe && !p.pinned })));
   };
 
   const handleSelectSecurity = () => {
     if (isUpgrading) return;
     setPackages((prev) =>
-      prev.map((p) => ({ ...p, selected: Boolean(p.has_vulnerability && !p.pinned) }))
+      prev.map((p) => ({ ...p, selected: Boolean(p.has_vulnerability && !p.pinned) })),
     );
   };
 
   const handleSelectAll = () => {
     if (isUpgrading) return;
-    setPackages((prev) =>
-      prev.map((p) => ({ ...p, selected: !p.pinned }))
-    );
+    setPackages((prev) => prev.map((p) => ({ ...p, selected: !p.pinned })));
   };
 
   const handleDeselectAll = () => {
@@ -186,16 +203,14 @@ export function App() {
       prev.map((p) => ({
         ...p,
         selected: targetSet.has(p.id) && !p.pinned,
-      }))
+      })),
     );
   };
 
   const handleDeselectFiltered = (filteredIds: string[]) => {
     if (isUpgrading) return;
     const targetSet = new Set(filteredIds);
-    setPackages((prev) =>
-      prev.map((p) => (targetSet.has(p.id) ? { ...p, selected: false } : p))
-    );
+    setPackages((prev) => prev.map((p) => (targetSet.has(p.id) ? { ...p, selected: false } : p)));
   };
 
   const handleUpgrade = async () => {
@@ -203,10 +218,11 @@ export function App() {
     if (selected.length === 0 || isUpgrading || isScanning) return;
 
     setIsUpgrading(true);
-    setActiveOperation("upgrade");
+    setOperation("upgrade");
     setIsLogOpen(true);
     setActiveManager(null);
     setCompletedManagers({});
+    setCompletedPackages({});
     setEvents([]);
 
     try {
@@ -216,7 +232,16 @@ export function App() {
       const msg = err instanceof Error ? err.message : "Upgrade request failed";
       setError(msg);
       setIsUpgrading(false);
-      setActiveOperation(null);
+      setOperation(null);
+    }
+  };
+
+  const handleCancel = async () => {
+    try {
+      await cancelOperation();
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "Failed to cancel operation";
+      setError(msg);
     }
   };
 
@@ -224,7 +249,7 @@ export function App() {
     setConfirmAction(null);
     if (isUpgrading || isScanning) return;
     setIsUpgrading(true);
-    setActiveOperation("clean");
+    setOperation("clean");
     setIsLogOpen(true);
     setEvents([]);
 
@@ -234,7 +259,7 @@ export function App() {
       const msg = err instanceof Error ? err.message : "Clean request failed";
       setError(msg);
       setIsUpgrading(false);
-      setActiveOperation(null);
+      setOperation(null);
     }
   };
 
@@ -242,7 +267,7 @@ export function App() {
     setConfirmAction(null);
     if (isUpgrading || isScanning) return;
     setIsUpgrading(true);
-    setActiveOperation("topgrade");
+    setOperation("topgrade");
     setIsLogOpen(true);
     setEvents([]);
 
@@ -252,14 +277,14 @@ export function App() {
       const msg = err instanceof Error ? err.message : "Topgrade sweep request failed";
       setError(msg);
       setIsUpgrading(false);
-      setActiveOperation(null);
+      setOperation(null);
     }
   };
 
   const executeDoctor = async () => {
     if (isUpgrading || isScanning) return;
     setIsUpgrading(true);
-    setActiveOperation("doctor");
+    setOperation("doctor");
     setIsLogOpen(true);
     setEvents([]);
 
@@ -269,14 +294,14 @@ export function App() {
       const msg = err instanceof Error ? err.message : "Doctor diagnostics request failed";
       setError(msg);
       setIsUpgrading(false);
-      setActiveOperation(null);
+      setOperation(null);
     }
   };
 
   const executeAudit = async () => {
     if (isUpgrading || isScanning) return;
     setIsUpgrading(true);
-    setActiveOperation("audit");
+    setOperation("audit");
     setIsLogOpen(true);
     setEvents([]);
 
@@ -286,7 +311,7 @@ export function App() {
       const msg = err instanceof Error ? err.message : "Security posture audit request failed";
       setError(msg);
       setIsUpgrading(false);
-      setActiveOperation(null);
+      setOperation(null);
     }
   };
 
@@ -304,7 +329,7 @@ export function App() {
             };
           }
           return p;
-        })
+        }),
       );
       setSummary((prev) => ({
         ...prev,
@@ -337,15 +362,15 @@ export function App() {
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
-        if (selectedCount > 0 && !isUpgrading && !isScanning) {
+        if (selectedCount > 0 && !isUpgrading && !isScanning && !isHistoryOpen && !isConfigOpen) {
           e.preventDefault();
-          handleUpgrade();
+          void handleUpgrade();
         }
       }
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [selectedCount, isUpgrading, isScanning, packages]);
+  }, [selectedCount, isUpgrading, isScanning, isHistoryOpen, isConfigOpen, packages]);
 
   const showQueueDock = selectedCount > 0 && !isUpgrading && activeFilter !== "queued";
   const showLogTrigger = !isLogOpen && events.length > 0;
@@ -366,9 +391,12 @@ export function App() {
         onDoctor={executeDoctor}
         onAudit={executeAudit}
         onOpenHistory={() => setIsHistoryOpen(true)}
+        onOpenSettings={() => setIsConfigOpen(true)}
       />
 
-      <main className={`flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-5 space-y-4 ${showQueueDock || showLogTrigger ? "pb-24" : ""}`}>
+      <main
+        className={`flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-5 space-y-4 ${showQueueDock || showLogTrigger ? "pb-24" : ""}`}
+      >
         {/* Confirmation Banner for System-Wide Actions */}
         {confirmAction && !isUpgrading && (
           <div
@@ -452,6 +480,8 @@ export function App() {
           activeOperation={activeOperation}
           activeManager={activeManager}
           completedManagers={completedManagers}
+          completedPackages={completedPackages}
+          isModalOpen={isHistoryOpen || isConfigOpen}
           onFilterChange={setActiveFilter}
           onTogglePackage={handleTogglePackage}
           onTogglePin={handleTogglePin}
@@ -463,6 +493,7 @@ export function App() {
           onDeselectFiltered={handleDeselectFiltered}
           onToggleManagerSelection={handleToggleManagerSelection}
           onUpgrade={handleUpgrade}
+          onCancel={handleCancel}
         />
       </main>
 
@@ -479,13 +510,9 @@ export function App() {
                 <span className="text-zinc-600 select-none">|</span>
                 <div className="flex items-center gap-1.5 text-[11px] whitespace-nowrap">
                   {queuedCveCount > 0 && (
-                    <span className="text-rose-400 font-medium">
-                      {queuedCveCount} CVEs
-                    </span>
+                    <span className="text-rose-400 font-medium">{queuedCveCount} CVEs</span>
                   )}
-                  <span className="text-zinc-300">
-                    {queuedSafeCount} Safe
-                  </span>
+                  <span className="text-zinc-300">{queuedSafeCount} Safe</span>
                 </div>
               </div>
 
@@ -531,9 +558,13 @@ export function App() {
       />
 
       {/* Audit History Modal */}
-      <HistoryModal
-        isOpen={isHistoryOpen}
-        onClose={() => setIsHistoryOpen(false)}
+      <HistoryModal isOpen={isHistoryOpen} onClose={() => setIsHistoryOpen(false)} />
+
+      {/* Settings Modal */}
+      <SettingsModal
+        isOpen={isConfigOpen}
+        onClose={() => setIsConfigOpen(false)}
+        onSaved={() => void loadData(true)}
       />
     </div>
   );

@@ -21,7 +21,8 @@ body {
   min-height: 100vh;
   background-color: var(--bg);
   color: var(--text);
-  font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, "SF Pro Text", sans-serif;
+  font-family:
+    -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, "SF Pro Text", sans-serif;
   -webkit-font-smoothing: antialiased;
   overflow-x: hidden;
 }

@@ -27,7 +27,7 @@ export const HistoryModal: FC<HistoryModalProps> = ({ isOpen, onClose }) => {
 
   useEffect(() => {
     if (isOpen) {
-      load();
+      void load();
     }
   }, [isOpen]);
 
@@ -51,7 +51,8 @@ export const HistoryModal: FC<HistoryModalProps> = ({ isOpen, onClose }) => {
     return (
       e.package_id.toLowerCase().includes(q) ||
       e.manager.toLowerCase().includes(q) ||
-      e.status.toLowerCase().includes(q)
+      e.status.toLowerCase().includes(q) ||
+      (e.message || "").toLowerCase().includes(q)
     );
   });
 
@@ -71,7 +72,10 @@ export const HistoryModal: FC<HistoryModalProps> = ({ isOpen, onClose }) => {
         <div className="px-5 py-3.5 border-b border-zinc-800 flex items-center justify-between bg-zinc-900/60">
           <div className="flex items-center gap-2.5">
             <History className="w-4 h-4 text-zinc-300" />
-            <h2 id="history-modal-title" className="text-sm font-semibold text-zinc-100 font-mono tracking-tight">
+            <h2
+              id="history-modal-title"
+              className="text-sm font-semibold text-zinc-100 font-mono tracking-tight"
+            >
               Audit Upgrade History
             </h2>
             <span className="text-[11px] font-mono text-zinc-300 bg-zinc-800/80 border border-zinc-700/50 px-2 py-0.5 rounded">
@@ -135,49 +139,63 @@ export const HistoryModal: FC<HistoryModalProps> = ({ isOpen, onClose }) => {
               return (
                 <div
                   key={idx}
-                  className="px-4 sm:px-5 py-2.5 flex flex-wrap items-center justify-between gap-2 sm:gap-4 hover:bg-zinc-900/40 transition-colors"
+                  className="px-4 sm:px-5 py-2.5 flex flex-col gap-1.5 hover:bg-zinc-900/40 transition-colors"
                 >
-                  <div className="flex items-center gap-3 min-w-0 flex-1">
-                    {isOk ? (
-                      <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                    ) : (
-                      <XCircle className="w-4 h-4 text-rose-400 shrink-0" />
-                    )}
+                  <div className="flex flex-wrap items-center justify-between gap-2 sm:gap-4">
+                    <div className="flex items-center gap-3 min-w-0 flex-1">
+                      {isOk ? (
+                        <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                      ) : (
+                        <XCircle className="w-4 h-4 text-rose-400 shrink-0" />
+                      )}
 
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <span className="font-semibold text-zinc-100 truncate" title={cleanName}>
-                          {cleanName}
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="font-semibold text-zinc-100 truncate" title={cleanName}>
+                            {cleanName}
+                          </span>
+                          <span className="text-[11px] text-zinc-300 bg-zinc-800 px-1.5 py-0.5 rounded uppercase shrink-0">
+                            {item.manager}
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-zinc-400">{timeStr}</div>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-3 shrink-0 pl-7 sm:pl-0">
+                      <div className="flex items-center gap-1.5 text-right text-xs tabular-nums">
+                        <span
+                          className="text-zinc-400 max-w-[14ch] truncate"
+                          title={item.from_version}
+                        >
+                          {item.from_version}
                         </span>
-                        <span className="text-[11px] text-zinc-300 bg-zinc-800 px-1.5 py-0.5 rounded uppercase shrink-0">
-                          {item.manager}
+                        <span className="text-zinc-400 select-none">→</span>
+                        <span
+                          className="text-zinc-100 font-medium max-w-[14ch] truncate"
+                          title={item.to_version}
+                        >
+                          {item.to_version}
                         </span>
                       </div>
-                      <div className="text-[11px] text-zinc-400">{timeStr}</div>
+
+                      <span
+                        className={`text-[11px] font-bold px-2 py-0.5 rounded uppercase ${
+                          isOk
+                            ? "bg-emerald-950/80 text-emerald-300 border border-emerald-800"
+                            : "bg-rose-950/80 text-rose-300 border border-rose-800"
+                        }`}
+                      >
+                        {item.status}
+                      </span>
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-3 shrink-0 pl-7 sm:pl-0">
-                    <div className="flex items-center gap-1.5 text-right text-xs tabular-nums">
-                      <span className="text-zinc-400 max-w-[14ch] truncate" title={item.from_version}>
-                        {item.from_version}
-                      </span>
-                      <span className="text-zinc-400 select-none">→</span>
-                      <span className="text-zinc-100 font-medium max-w-[14ch] truncate" title={item.to_version}>
-                        {item.to_version}
-                      </span>
+                  {!isOk && item.message && (
+                    <div className="pl-7 text-[11px] text-rose-300/90 bg-rose-950/30 border border-rose-900/40 rounded px-2.5 py-1.5 break-words">
+                      {item.message}
                     </div>
-
-                    <span
-                      className={`text-[11px] font-bold px-2 py-0.5 rounded uppercase ${
-                        isOk
-                          ? "bg-emerald-950/80 text-emerald-300 border border-emerald-800"
-                          : "bg-rose-950/80 text-rose-300 border border-rose-800"
-                      }`}
-                    >
-                      {item.status}
-                    </span>
-                  </div>
+                  )}
                 </div>
               );
             })

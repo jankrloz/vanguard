@@ -14,6 +14,7 @@ import {
   MinusSquare,
   Loader2,
   CheckCircle2,
+  XCircle,
   ListFilter,
   ArrowUpCircle,
 } from "lucide-react";
@@ -28,6 +29,8 @@ interface PackageTableProps {
   activeOperation?: OperationType;
   activeManager?: string | null;
   completedManagers?: Record<string, "ok" | "failed">;
+  completedPackages?: Record<string, "ok" | "failed">;
+  isModalOpen?: boolean;
   onFilterChange: (filter: FilterType) => void;
   onTogglePackage: (id: string) => void;
   onTogglePin: (id: string) => void;
@@ -39,6 +42,7 @@ interface PackageTableProps {
   onDeselectFiltered: (filteredIds: string[]) => void;
   onToggleManagerSelection: (manager: string) => void;
   onUpgrade?: () => void;
+  onCancel?: () => void;
 }
 
 const ScanningSkeleton: FC = () => (
@@ -47,9 +51,12 @@ const ScanningSkeleton: FC = () => (
       <div className="inline-flex items-center justify-center w-10 h-10 rounded-full bg-zinc-800/80 mb-3 border border-zinc-700/60 shadow-inner">
         <Loader2 className="w-5 h-5 text-zinc-300 animate-spin" />
       </div>
-      <h3 className="text-sm font-semibold text-zinc-200 font-mono">Scanning System Package Managers</h3>
+      <h3 className="text-sm font-semibold text-zinc-200 font-mono">
+        Scanning System Package Managers
+      </h3>
       <p className="text-xs text-zinc-400 mt-1.5 max-w-md mx-auto">
-        Querying registries via MPM, computing SemVer diffs, and checking OSV.dev, Trivy &amp; native advisory intelligence...
+        Querying registries via MPM, computing SemVer diffs, and checking OSV.dev, Trivy &amp;
+        native advisory intelligence...
       </p>
     </div>
 
@@ -85,6 +92,8 @@ export const PackageTable: FC<PackageTableProps> = ({
   activeOperation = "upgrade",
   activeManager,
   completedManagers = {},
+  completedPackages = {},
+  isModalOpen = false,
   onFilterChange,
   onTogglePackage,
   onTogglePin,
@@ -96,6 +105,7 @@ export const PackageTable: FC<PackageTableProps> = ({
   onDeselectFiltered,
   onToggleManagerSelection,
   onUpgrade,
+  onCancel,
 }) => {
   const [search, setSearch] = useState("");
   const [selectedManagers, setSelectedManagers] = useState<string[]>([]);
@@ -128,11 +138,13 @@ export const PackageTable: FC<PackageTableProps> = ({
 
   // Global key listener for '/' search focus
   useEffect(() => {
+    if (isModalOpen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       const targetTag = (e.target as HTMLElement)?.tagName;
       const isEditing =
         targetTag === "INPUT" ||
         targetTag === "TEXTAREA" ||
+        targetTag === "SELECT" ||
         (e.target as HTMLElement)?.isContentEditable;
       if (e.key === "/" && !isEditing && document.activeElement !== searchInputRef.current) {
         e.preventDefault();
@@ -144,7 +156,7 @@ export const PackageTable: FC<PackageTableProps> = ({
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, []);
+  }, [isModalOpen]);
 
   const managers = useMemo(() => {
     const set = new Set<string>();
@@ -208,7 +220,7 @@ export const PackageTable: FC<PackageTableProps> = ({
         const matchesMgr = mgr.toLowerCase().includes(q);
         const matchesDesc = (p.description || "").toLowerCase().includes(q);
         const matchesVuln = (p.vulnerabilities || []).some(
-          (v) => v.id.toLowerCase().includes(q) || v.summary.toLowerCase().includes(q)
+          (v) => v.id.toLowerCase().includes(q) || v.summary.toLowerCase().includes(q),
         );
         if (!matchesName && !matchesMgr && !matchesDesc && !matchesVuln) {
           return false;
@@ -226,8 +238,7 @@ export const PackageTable: FC<PackageTableProps> = ({
     });
   }, [packages, search, activeFilter, isManagerFiltered, activeManagerSet]);
 
-  const isFilterActive =
-    activeFilter !== "all" || search.trim() !== "" || isManagerFiltered;
+  const isFilterActive = activeFilter !== "all" || search.trim() !== "" || isManagerFiltered;
 
   const filteredSelectable = useMemo(() => {
     return filteredPackages.filter((p) => !p.pinned);
@@ -258,17 +269,25 @@ export const PackageTable: FC<PackageTableProps> = ({
     activeOperation === "clean"
       ? "Cleaning Package Caches & Old Versions"
       : activeOperation === "topgrade"
-      ? "Running Deep System Maintenance Sweep (Topgrade)"
-      : "Executing Package Upgrades";
+        ? "Running Deep System Maintenance Sweep (Topgrade)"
+        : activeOperation === "doctor"
+          ? "Running Package Manager Health Diagnostics"
+          : activeOperation === "audit"
+            ? "Running Host Security Posture Audit"
+            : "Executing Package Upgrades";
 
   const operationSubtitle =
     activeOperation === "clean"
       ? "Purging orphaned downloads and cache directories across package managers..."
       : activeOperation === "topgrade"
-      ? "Updating Git repositories, toolchains, shell frameworks, and system caches..."
-      : activeManager
-      ? `Active manager: [${activeManager}] — logs streaming in drawer`
-      : "Dispatched upgrade queue to system package managers...";
+        ? "Updating Git repositories, toolchains, shell frameworks, and system caches..."
+        : activeOperation === "doctor"
+          ? "Diagnosing health across package managers via MPM doctor..."
+          : activeOperation === "audit"
+            ? "Evaluating macOS host security posture and hardening controls..."
+            : activeManager
+              ? `Active manager: [${activeManager}] — logs streaming in drawer`
+              : "Dispatched upgrade queue to system package managers...";
 
   if (isScanning && packages.length === 0) {
     return <ScanningSkeleton />;
@@ -283,9 +302,20 @@ export const PackageTable: FC<PackageTableProps> = ({
             <Loader2 className="w-4 h-4 animate-spin text-blue-400 shrink-0" />
             <span>{operationSubtitle}</span>
           </div>
-          <span className="text-[11px] text-zinc-300 bg-zinc-900/80 px-2 py-0.5 rounded border border-zinc-800 shrink-0">
-            Controls locked during execution
-          </span>
+          <div className="flex items-center gap-2 shrink-0">
+            <span className="text-[11px] text-zinc-300 bg-zinc-900/80 px-2 py-0.5 rounded border border-zinc-800">
+              Controls locked during execution
+            </span>
+            {onCancel && (
+              <button
+                type="button"
+                onClick={onCancel}
+                className="px-2.5 py-1 rounded bg-rose-950/90 hover:bg-rose-900 text-rose-200 border border-rose-700/80 text-[11px] font-semibold transition-colors cursor-pointer"
+              >
+                Abort
+              </button>
+            )}
+          </div>
         </div>
       )}
 
@@ -399,9 +429,7 @@ export const PackageTable: FC<PackageTableProps> = ({
                             >
                               {m}
                             </span>
-                            <span className="text-[11px] text-zinc-400 font-mono">
-                              ({count})
-                            </span>
+                            <span className="text-[11px] text-zinc-400 font-mono">({count})</span>
                           </button>
 
                           <button
@@ -568,8 +596,8 @@ export const PackageTable: FC<PackageTableProps> = ({
             {activeFilter === "queued"
               ? "Your upgrade queue is empty. Choose packages from Safe, Vulnerabilities, or All to queue them."
               : search || activeFilter !== "all" || isManagerFiltered
-              ? "No packages match the active search or filter criteria."
-              : "No outdated packages or unpatched security advisories found across managers."}
+                ? "No packages match the active search or filter criteria."
+                : "No outdated packages or unpatched security advisories found across managers."}
           </p>
           {activeFilter === "queued" && (
             <button
@@ -594,13 +622,20 @@ export const PackageTable: FC<PackageTableProps> = ({
                   <h4 className="text-sm font-semibold font-mono text-zinc-100">
                     {operationTitle}
                   </h4>
-                  <p className="text-xs text-zinc-300 mt-1 font-mono">
-                    {operationSubtitle}
-                  </p>
+                  <p className="text-xs text-zinc-300 mt-1 font-mono">{operationSubtitle}</p>
                 </div>
                 <span className="text-[11px] font-mono text-zinc-300 bg-zinc-950 px-3 py-1 rounded-md border border-zinc-800/80">
                   Interface locked — package selection disabled during execution
                 </span>
+                {onCancel && (
+                  <button
+                    type="button"
+                    onClick={onCancel}
+                    className="px-3.5 py-1.5 rounded-md bg-rose-950/90 hover:bg-rose-900 text-rose-200 border border-rose-700 text-xs font-mono font-semibold transition-colors cursor-pointer"
+                  >
+                    Abort Operation
+                  </button>
+                )}
               </div>
             </div>
           )}
@@ -610,7 +645,8 @@ export const PackageTable: FC<PackageTableProps> = ({
             const managerOutcome = completedManagers[manager];
             const selectableItems = items.filter((p) => !p.pinned);
             const selectedItems = items.filter((p) => p.selected && !p.pinned);
-            const isAllSelected = selectableItems.length > 0 && selectedItems.length === selectableItems.length;
+            const isAllSelected =
+              selectableItems.length > 0 && selectedItems.length === selectableItems.length;
             const isPartiallySelected = selectedItems.length > 0 && !isAllSelected;
 
             return (
@@ -620,10 +656,10 @@ export const PackageTable: FC<PackageTableProps> = ({
                   isManagerActive
                     ? "border-blue-500 ring-1 ring-blue-500/30"
                     : managerOutcome === "ok"
-                    ? "border-emerald-700/80"
-                    : managerOutcome === "failed"
-                    ? "border-rose-700/80"
-                    : "border-zinc-800/80"
+                      ? "border-emerald-700/80"
+                      : managerOutcome === "failed"
+                        ? "border-rose-700/80"
+                        : "border-zinc-800/80"
                 }`}
               >
                 {/* Group Header */}
@@ -633,8 +669,12 @@ export const PackageTable: FC<PackageTableProps> = ({
                     <button
                       type="button"
                       disabled={isUpgrading}
-                      aria-label={collapsedManagers[manager] ? `Expand ${manager}` : `Collapse ${manager}`}
-                      onClick={() => setCollapsedManagers((prev) => ({ ...prev, [manager]: !prev[manager] }))}
+                      aria-label={
+                        collapsedManagers[manager] ? `Expand ${manager}` : `Collapse ${manager}`
+                      }
+                      onClick={() =>
+                        setCollapsedManagers((prev) => ({ ...prev, [manager]: !prev[manager] }))
+                      }
                       className="text-zinc-400 hover:text-zinc-200 p-0.5 rounded cursor-pointer disabled:opacity-40"
                       title={collapsedManagers[manager] ? "Expand manager" : "Collapse manager"}
                     >
@@ -650,7 +690,11 @@ export const PackageTable: FC<PackageTableProps> = ({
                       type="button"
                       role="checkbox"
                       aria-checked={isAllSelected}
-                      aria-label={isAllSelected ? `Deselect all ${manager} packages` : `Select all ${manager} packages`}
+                      aria-label={
+                        isAllSelected
+                          ? `Deselect all ${manager} packages`
+                          : `Select all ${manager} packages`
+                      }
                       disabled={selectableItems.length === 0 || isUpgrading}
                       onClick={() => onToggleManagerSelection(manager)}
                       className="text-zinc-400 hover:text-zinc-200 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
@@ -719,9 +763,14 @@ export const PackageTable: FC<PackageTableProps> = ({
                       const maxSev = pkg.max_severity || "HIGH";
                       const isExpanded = expandedVulns[id];
 
-                      const isPkgActive = isManagerActive && selected;
-                      const isPkgDone = managerOutcome === "ok" && selected;
-                      const isPkgFailed = managerOutcome === "failed" && selected;
+                      const pkgOutcome = completedPackages[id];
+                      const isPkgActive = isManagerActive && selected && !pkgOutcome;
+                      const isPkgDone = pkgOutcome
+                        ? pkgOutcome === "ok"
+                        : managerOutcome === "ok" && selected;
+                      const isPkgFailed = pkgOutcome
+                        ? pkgOutcome === "failed"
+                        : managerOutcome === "failed" && selected;
 
                       return (
                         <div key={id} className="flex flex-col">
@@ -731,8 +780,8 @@ export const PackageTable: FC<PackageTableProps> = ({
                               isUpgrading
                                 ? "cursor-wait"
                                 : pinned
-                                ? "opacity-60 bg-zinc-950/40 cursor-not-allowed"
-                                : "hover:bg-zinc-800/30 cursor-pointer"
+                                  ? "opacity-60 bg-zinc-950/40 cursor-not-allowed"
+                                  : "hover:bg-zinc-800/30 cursor-pointer"
                             } ${selected ? "bg-zinc-800/20" : ""} ${
                               hasVuln ? "border-l-2 border-l-rose-500 bg-rose-950/15" : ""
                             } ${isPkgActive ? "bg-blue-950/30 border-l-2 border-l-blue-400" : ""}`}
@@ -755,6 +804,8 @@ export const PackageTable: FC<PackageTableProps> = ({
                                   <Loader2 className="w-4 h-4 animate-spin text-blue-400" />
                                 ) : isPkgDone ? (
                                   <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+                                ) : isPkgFailed ? (
+                                  <XCircle className="w-4 h-4 text-rose-400" />
                                 ) : selected ? (
                                   <CheckSquare className="w-4 h-4 text-zinc-100" />
                                 ) : (
@@ -764,7 +815,10 @@ export const PackageTable: FC<PackageTableProps> = ({
 
                               <div className="min-w-0 flex-1 flex flex-col justify-center">
                                 <div className="flex items-center gap-2 min-w-0">
-                                  <span className="font-mono text-xs font-semibold text-zinc-100 truncate" title={name}>
+                                  <span
+                                    className="font-mono text-xs font-semibold text-zinc-100 truncate"
+                                    title={name}
+                                  >
                                     {name}
                                   </span>
 
@@ -785,7 +839,11 @@ export const PackageTable: FC<PackageTableProps> = ({
                                   <button
                                     type="button"
                                     disabled={isUpgrading}
-                                    title={pinned ? "Unpin package" : "Pin package (lock current version)"}
+                                    title={
+                                      pinned
+                                        ? "Unpin package"
+                                        : "Pin package (lock current version)"
+                                    }
                                     onClick={(e) => {
                                       e.stopPropagation();
                                       if (!isUpgrading) onTogglePin(id);
@@ -818,7 +876,9 @@ export const PackageTable: FC<PackageTableProps> = ({
                                     <span className="text-rose-400 font-bold shrink-0">
                                       {vulns[0].id.split(" ")[0]}:
                                     </span>
-                                    <span className="truncate min-w-0 flex-1 font-sans">{vulns[0].summary}</span>
+                                    <span className="truncate min-w-0 flex-1 font-sans">
+                                      {vulns[0].summary}
+                                    </span>
                                     {vulns.length > 1 && (
                                       <span className="text-rose-400/90 shrink-0 text-[11px] font-mono">
                                         (+{vulns.length - 1} more)
@@ -833,11 +893,17 @@ export const PackageTable: FC<PackageTableProps> = ({
                             <div className="pl-6 sm:pl-0 flex items-center justify-between sm:justify-end gap-3 shrink-0">
                               {/* Version flow */}
                               <div className="flex items-center gap-1.5 font-mono text-xs tabular-nums">
-                                <span className="text-zinc-400 max-w-[14ch] sm:max-w-[20ch] truncate" title={cur}>
+                                <span
+                                  className="text-zinc-400 max-w-[14ch] sm:max-w-[20ch] truncate"
+                                  title={cur}
+                                >
                                   {cur}
                                 </span>
                                 <span className="text-zinc-400 select-none">→</span>
-                                <span className="text-zinc-100 font-semibold max-w-[14ch] sm:max-w-[20ch] truncate" title={lat}>
+                                <span
+                                  className="text-zinc-100 font-semibold max-w-[14ch] sm:max-w-[20ch] truncate"
+                                  title={lat}
+                                >
                                   {lat}
                                 </span>
                               </div>
@@ -865,10 +931,10 @@ export const PackageTable: FC<PackageTableProps> = ({
                                       maxSev === "CRITICAL"
                                         ? "bg-rose-950 text-rose-300 border-rose-600 hover:bg-rose-900"
                                         : maxSev === "HIGH"
-                                        ? "bg-orange-950 text-orange-300 border-orange-700 hover:bg-orange-900"
-                                        : maxSev === "MEDIUM" || maxSev === "MODERATE"
-                                        ? "bg-amber-950/70 text-amber-300 border-amber-700/80 hover:bg-amber-900"
-                                        : "bg-zinc-800 text-zinc-300 border-zinc-700 hover:bg-zinc-700"
+                                          ? "bg-orange-950 text-orange-300 border-orange-700 hover:bg-orange-900"
+                                          : maxSev === "MEDIUM" || maxSev === "MODERATE"
+                                            ? "bg-amber-950/70 text-amber-300 border-amber-700/80 hover:bg-amber-900"
+                                            : "bg-zinc-800 text-zinc-300 border-zinc-700 hover:bg-zinc-700"
                                     }`}
                                     title="Click to expand security advisory details"
                                   >
@@ -877,7 +943,9 @@ export const PackageTable: FC<PackageTableProps> = ({
                                     ) : (
                                       <AlertTriangle className="w-3 h-3 text-orange-400 shrink-0" />
                                     )}
-                                    <span>{maxSev} ({vulns.length})</span>
+                                    <span>
+                                      {maxSev} ({vulns.length})
+                                    </span>
                                     {isExpanded ? (
                                       <ChevronDown className="w-3 h-3 shrink-0" />
                                     ) : (
@@ -911,7 +979,9 @@ export const PackageTable: FC<PackageTableProps> = ({
                             <div className="bg-rose-950/20 border-t border-rose-900/40 px-4 sm:px-6 py-3 text-xs font-mono space-y-2">
                               <div className="text-[11px] font-semibold text-rose-400 uppercase tracking-wider flex items-center justify-between flex-wrap gap-2">
                                 <span>Security Advisory Intelligence ({vulns.length}):</span>
-                                <span className="text-zinc-400 font-normal">Click CVE/GHSA ID to inspect upstream advisory</span>
+                                <span className="text-zinc-400 font-normal">
+                                  Click CVE/GHSA ID to inspect upstream advisory
+                                </span>
                               </div>
                               {vulns.map((v: Vulnerability, i: number) => {
                                 const fixedIn = v.fixed_in;
@@ -947,13 +1017,16 @@ export const PackageTable: FC<PackageTableProps> = ({
                                             v.severity === "CRITICAL"
                                               ? "bg-rose-950 text-rose-200 border-rose-600"
                                               : v.severity === "HIGH"
-                                              ? "bg-orange-950 text-orange-200 border-orange-700"
-                                              : v.severity === "MEDIUM" || v.severity === "MODERATE"
-                                              ? "bg-amber-950 text-amber-200 border-amber-700"
-                                              : "bg-zinc-800 text-zinc-300 border-zinc-700"
+                                                ? "bg-orange-950 text-orange-200 border-orange-700"
+                                                : v.severity === "MEDIUM" ||
+                                                    v.severity === "MODERATE"
+                                                  ? "bg-amber-950 text-amber-200 border-amber-700"
+                                                  : "bg-zinc-800 text-zinc-300 border-zinc-700"
                                           }`}
                                         >
-                                          {v.score ? `${v.severity} (${v.score})` : v.severity || "HIGH"}
+                                          {v.score
+                                            ? `${v.severity} (${v.score})`
+                                            : v.severity || "HIGH"}
                                         </span>
                                       </div>
 
@@ -971,7 +1044,8 @@ export const PackageTable: FC<PackageTableProps> = ({
                                     </div>
 
                                     <p className="text-zinc-200 text-xs font-sans leading-relaxed break-words">
-                                      {v.summary || "Security vulnerability fix available in upstream release"}
+                                      {v.summary ||
+                                        "Security vulnerability fix available in upstream release"}
                                     </p>
                                   </div>
                                 );

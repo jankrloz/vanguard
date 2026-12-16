@@ -23,7 +23,7 @@ export const LogDrawer: FC<LogDrawerProps> = ({
 
   const handleCopy = () => {
     const text = events.map((e) => e.message).join("\n");
-    navigator.clipboard.writeText(text);
+    void navigator.clipboard.writeText(text);
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
   };
@@ -62,9 +62,7 @@ export const LogDrawer: FC<LogDrawerProps> = ({
       <div className="px-4 sm:px-6 py-2.5 bg-zinc-900/90 border-b border-zinc-800/80 flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-3">
           <Terminal className="w-4 h-4 text-zinc-400" />
-          <span className="font-mono text-xs font-semibold text-zinc-100">
-            Execution Log
-          </span>
+          <span className="font-mono text-xs font-semibold text-zinc-100">Execution Log</span>
 
           {/* Status Indicator */}
           {isUpgrading && !isComplete ? (
@@ -141,7 +139,9 @@ export const LogDrawer: FC<LogDrawerProps> = ({
       {/* Terminal Content */}
       <div className="p-4 font-mono text-xs overflow-y-auto overflow-x-hidden space-y-1 bg-black/70 min-h-[180px] max-h-[420px] selection:bg-zinc-700">
         {events.length === 0 ? (
-          <div className="text-zinc-400 italic">No output yet. Trigger an action to stream execution logs.</div>
+          <div className="text-zinc-400 italic">
+            No output yet. Trigger an action to stream execution logs.
+          </div>
         ) : (
           events.map((ev, index) => {
             const isPkgStart = ev.type === "package_start";
@@ -169,14 +169,14 @@ export const LogDrawer: FC<LogDrawerProps> = ({
                   isPkgStart
                     ? "text-blue-400 font-semibold mt-2"
                     : isPkgDone
-                    ? ev.status === "failed"
-                      ? "text-rose-400 font-semibold"
-                      : "text-emerald-400 font-semibold"
-                    : isCompleteType
-                    ? "text-emerald-300 font-bold mt-2"
-                    : isErrorType
-                    ? "text-rose-400"
-                    : "text-zinc-300"
+                      ? ev.status === "failed"
+                        ? "text-rose-400 font-semibold"
+                        : "text-emerald-400 font-semibold"
+                      : isCompleteType
+                        ? "text-emerald-300 font-bold mt-2"
+                        : isErrorType
+                          ? "text-rose-400"
+                          : "text-zinc-300"
                 }`}
               >
                 <span className="text-zinc-500 select-none mr-2 font-light">›</span>
