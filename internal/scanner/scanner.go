@@ -116,20 +116,23 @@ func New() *Scanner {
 	return &Scanner{}
 }
 
-// Scan syncs upstream package indexes and discovers outdated packages across all 4 tiers:
-// 1. MPM (`mpm sync` + `mpm outdated`)
-// 2. Topgrade (`topgrade --dry-run` for MPM-declined/unsupported steps)
-// 3. Mole (`mo` standalone self-update)
-// 4. Custom probes (`skills check`, `apm outdated`)
-// Then enforces configuration pins/ignores and enriches results with OSV.dev CVE intelligence.
+// Scan syncs upstream package indexes and discovers outdated packages across all 4 tiers.
 func (s *Scanner) Scan(ctx context.Context) (*domain.ScanResult, error) {
+	return s.ScanWithEvents(ctx, nil)
+}
+
+// ScanWithEvents runs the 4-tier sync and scan pipeline while optionally streaming shell command
+// invocations and output lines to onEvent for live UI/CLI telemetry.
+func (s *Scanner) ScanWithEvents(ctx context.Context, onEvent func(domain.UpgradeEvent)) (*domain.ScanResult, error) {
 	cfg, _ := config.Load()
 
+	emitScanLog(onEvent, "▶ Syncing package indexes & scanning (MPM → Topgrade → Mole → Custom)...")
+
 	// 0. Best-effort index sync so outdated checks are fresh
-	syncPackageManagers(ctx, cfg.Packages.IgnoredManagers)
+	syncPackageManagers(ctx, cfg.Packages.IgnoredManagers, onEvent)
 
 	// 1. Tier 1: Discover outdated packages via mpm
-	packages, err := s.scanMPM(ctx, cfg.Packages.IgnoredManagers)
+	packages, err := s.scanMPM(ctx, cfg.Packages.IgnoredManagers, onEvent)
 	if err != nil {
 		return nil, fmt.Errorf("mpm scan failed: %w", err)
 	}
@@ -148,13 +151,13 @@ func (s *Scanner) Scan(ctx context.Context) (*domain.ScanResult, error) {
 	}
 
 	// 2. Tier 2: Topgrade-exclusive ecosystems & self-updates
-	appendUnique(scanTopgrade(ctx, cfg.Packages.IgnoredManagers))
+	appendUnique(scanTopgrade(ctx, cfg.Packages.IgnoredManagers, onEvent))
 
 	// 3. Tier 3: Mole standalone self-update
-	appendUnique(scanMole(ctx, packages, cfg.Packages.IgnoredManagers))
+	appendUnique(scanMole(ctx, packages, cfg.Packages.IgnoredManagers, onEvent))
 
 	// 4. Tier 4: Custom probes (`skills check`, `apm outdated`)
-	appendUnique(scanCustom(ctx, cfg.Packages.IgnoredManagers))
+	appendUnique(scanCustom(ctx, cfg.Packages.IgnoredManagers, onEvent))
 
 	// 2. Apply persistent config pins
 	for i := range packages {
@@ -252,7 +255,7 @@ func isMacOSSystemGem() bool {
 	return gemPath == "/usr/bin/gem"
 }
 
-func (s *Scanner) scanMPM(ctx context.Context, ignoredManagers []string) ([]domain.Package, error) {
+func (s *Scanner) scanMPM(ctx context.Context, ignoredManagers []string, onEvent func(domain.UpgradeEvent)) ([]domain.Package, error) {
 	scanCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 
@@ -299,9 +302,7 @@ func (s *Scanner) scanMPM(ctx context.Context, ignoredManagers []string) ([]doma
 
 	args = append(args, "outdated", "--columns", "manager_id,package_id,installed_version,latest_version")
 
-	cmd := exec.CommandContext(scanCtx, "mpm", args...)
-
-	out, err := cmd.Output()
+	out, err := runLoggedCommand(scanCtx, onEvent, "mpm", args...)
 	if err != nil && len(out) == 0 {
 		return nil, fmt.Errorf("mpm outdated failed: %w", err)
 	}

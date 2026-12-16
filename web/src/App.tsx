@@ -46,13 +46,13 @@ export function App() {
   const loadData = useCallback(async (refresh = false) => {
     setIsScanning(true);
     setError(null);
+    fetchStatus()
+      .then((sysStatus) => {
+        if (sysStatus) setStatus(sysStatus);
+      })
+      .catch(() => null);
     try {
-      const [sysStatus, scanResult] = await Promise.all([
-        fetchStatus().catch(() => null),
-        fetchOutdated(refresh),
-      ]);
-
-      if (sysStatus) setStatus(sysStatus);
+      const scanResult = await fetchOutdated(refresh);
 
       // Smart selection: prioritize security fixes if present.
       const hasSecurity = (scanResult.packages || []).some((p) => p.has_vulnerability);

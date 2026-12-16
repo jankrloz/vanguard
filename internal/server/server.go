@@ -27,6 +27,11 @@ type Scanner interface {
 	Scan(ctx context.Context) (*domain.ScanResult, error)
 }
 
+// StreamingScanner is an optional Scanner extension that streams live shell command logs.
+type StreamingScanner interface {
+	ScanWithEvents(ctx context.Context, onEvent func(domain.UpgradeEvent)) (*domain.ScanResult, error)
+}
+
 // Executor interface decouples the server from system execution engines.
 type Executor interface {
 	ExecuteUpgrades(ctx context.Context, pkgs []domain.Package, onEvent executor.EventCallback) error
@@ -177,7 +182,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 
 	version := s.cfg.Version
 	if version == "" {
-		version = "0.4.0"
+		version = "0.5.0"
 	}
 
 	resp := map[string]interface{}{
@@ -223,7 +228,15 @@ func (s *Server) handleOutdated(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	res, err := s.cfg.Scanner.Scan(r.Context())
+	var (
+		res *domain.ScanResult
+		err error
+	)
+	if ss, ok := s.cfg.Scanner.(StreamingScanner); ok {
+		res, err = ss.ScanWithEvents(r.Context(), s.broadcastEvent)
+	} else {
+		res, err = s.cfg.Scanner.Scan(r.Context())
+	}
 	if err != nil {
 		writeJSONError(w, err.Error(), http.StatusInternalServerError)
 		return

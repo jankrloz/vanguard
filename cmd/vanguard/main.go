@@ -23,7 +23,7 @@ import (
 	"github.com/jankrloz/vanguard/internal/ui"
 )
 
-var Version = "0.4.0"
+var Version = "0.5.0"
 
 func printUsage() {
 	fmt.Print(ui.Banner(Version, runtime.GOOS+"/"+runtime.GOARCH))

@@ -57,8 +57,47 @@ func isManagerIgnored(mgr string, ignored []string) bool {
 	return false
 }
 
+func emitScanLog(onEvent func(domain.UpgradeEvent), msg string) {
+	if onEvent == nil || msg == "" {
+		return
+	}
+	onEvent(domain.UpgradeEvent{
+		Type:    "log",
+		Package: "scan",
+		Message: msg,
+	})
+}
+
+func formatScanCmd(name string, args []string) string {
+	parts := make([]string, 0, len(args)+1)
+	parts = append(parts, name)
+	for _, a := range args {
+		if strings.ContainsAny(a, " \t\n\"") {
+			parts = append(parts, `"`+a+`"`)
+		} else {
+			parts = append(parts, a)
+		}
+	}
+	return "$ " + strings.Join(parts, " ")
+}
+
+func runLoggedCommand(ctx context.Context, onEvent func(domain.UpgradeEvent), name string, args ...string) ([]byte, error) {
+	emitScanLog(onEvent, formatScanCmd(name, args))
+	out, err := exec.CommandContext(ctx, name, args...).CombinedOutput()
+	if onEvent != nil && len(out) > 0 {
+		sc := bufio.NewScanner(bytes.NewReader(out))
+		for sc.Scan() {
+			line := strings.TrimSpace(sc.Text())
+			if line != "" {
+				emitScanLog(onEvent, line)
+			}
+		}
+	}
+	return out, err
+}
+
 // syncPackageManagers refreshes upstream package indexes (Tier 1 MPM sync) prior to scanning.
-func syncPackageManagers(ctx context.Context, ignoredManagers []string) {
+func syncPackageManagers(ctx context.Context, ignoredManagers []string, onEvent func(domain.UpgradeEvent)) {
 	if _, err := exec.LookPath("mpm"); err != nil {
 		return
 	}
@@ -96,11 +135,11 @@ func syncPackageManagers(ctx context.Context, ignoredManagers []string) {
 	}
 	args = append(args, "sync")
 
-	_ = exec.CommandContext(syncCtx, "mpm", args...).Run()
+	_, _ = runLoggedCommand(syncCtx, onEvent, "mpm", args...)
 }
 
 // hasPendingMacOSUpdates checks if Apple softwareupdate reports any pending OS updates.
-func hasPendingMacOSUpdates(ctx context.Context) bool {
+func hasPendingMacOSUpdates(ctx context.Context, onEvent func(domain.UpgradeEvent)) bool {
 	if runtime.GOOS != "darwin" {
 		return false
 	}
@@ -109,7 +148,7 @@ func hasPendingMacOSUpdates(ctx context.Context) bool {
 	}
 	subCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(subCtx, "softwareupdate", "--list").CombinedOutput()
+	out, err := runLoggedCommand(subCtx, onEvent, "softwareupdate", "--list")
 	if err != nil && len(out) == 0 {
 		return false
 	}
@@ -118,7 +157,7 @@ func hasPendingMacOSUpdates(ctx context.Context) bool {
 }
 
 // scanTopgrade probes Topgrade (Tier 2) for ecosystems MPM declines or lacks outdated detection for.
-func scanTopgrade(ctx context.Context, ignoredManagers []string) []domain.Package {
+func scanTopgrade(ctx context.Context, ignoredManagers []string, onEvent func(domain.UpgradeEvent)) []domain.Package {
 	if isManagerIgnored("topgrade", ignoredManagers) {
 		return nil
 	}
@@ -129,14 +168,14 @@ func scanTopgrade(ctx context.Context, ignoredManagers []string) []domain.Packag
 	subCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 
-	out, err := exec.CommandContext(subCtx, "topgrade", "--dry-run", "--no-retry").CombinedOutput()
+	out, err := runLoggedCommand(subCtx, onEvent, "topgrade", "--dry-run", "--no-retry")
 	if err != nil && len(out) == 0 {
 		return nil
 	}
 
 	pendingMacOS := false
 	if !isManagerIgnored("macos", ignoredManagers) && !isManagerIgnored("system", ignoredManagers) {
-		pendingMacOS = hasPendingMacOSUpdates(ctx)
+		pendingMacOS = hasPendingMacOSUpdates(ctx, onEvent)
 	}
 
 	return ParseTopgradeDryRun(bytes.NewReader(out), ignoredManagers, pendingMacOS)
@@ -305,7 +344,7 @@ func probeToolVersion(bin string, args ...string) string {
 }
 
 // scanMole checks Mole (Tier 3) when installed standalone (not already reported by Homebrew).
-func scanMole(ctx context.Context, existing []domain.Package, ignoredManagers []string) []domain.Package {
+func scanMole(ctx context.Context, existing []domain.Package, ignoredManagers []string, onEvent func(domain.UpgradeEvent)) []domain.Package {
 	if isManagerIgnored("mole", ignoredManagers) {
 		return nil
 	}
@@ -347,13 +386,13 @@ func scanMole(ctx context.Context, existing []domain.Package, ignoredManagers []
 // scanCustom probes Tier 4 custom ecosystems not covered by MPM, Topgrade, or Mole:
 //   - `skills check` (npx skills global skill updates)
 //   - `apm outdated` (Agent Package Manager, distinct from Atom apm)
-func scanCustom(ctx context.Context, ignoredManagers []string) []domain.Package {
+func scanCustom(ctx context.Context, ignoredManagers []string, onEvent func(domain.UpgradeEvent)) []domain.Package {
 	var pkgs []domain.Package
 
 	if !isManagerIgnored("skills", ignoredManagers) {
 		if _, err := exec.LookPath("skills"); err == nil {
 			subCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
-			out, _ := exec.CommandContext(subCtx, "skills", "check").CombinedOutput()
+			out, _ := runLoggedCommand(subCtx, onEvent, "skills", "check")
 			cancel()
 			pkgs = append(pkgs, ParseSkillsCheckOutput(bytes.NewReader(out))...)
 		}
@@ -366,7 +405,7 @@ func scanCustom(ctx context.Context, ignoredManagers []string) []domain.Package 
 			verCancel()
 			if verErr == nil && strings.Contains(string(verOut), "Agent Package Manager") {
 				subCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-				out, _ := exec.CommandContext(subCtx, "apm", "outdated").CombinedOutput()
+				out, _ := runLoggedCommand(subCtx, onEvent, "apm", "outdated")
 				cancel()
 				pkgs = append(pkgs, ParseAPMOutdatedOutput(bytes.NewReader(out))...)
 			}
