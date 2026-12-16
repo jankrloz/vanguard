@@ -54,20 +54,25 @@ fn is_executable(path: &Path) -> bool {
     }
 }
 
+const FALLBACK_DAEMON_ARGS: &[&str] = &["daemon", "run"];
+
 pub fn start_daemon(child_pid: &Arc<Mutex<Option<u32>>>) -> Result<(), String> {
     let bin = find_vanguard_binary()
         .ok_or_else(|| "vanguard binary not found in PATH or ~/.local/bin".to_string())?;
+    start_daemon_with_bin(&bin, child_pid)
+}
 
+fn start_daemon_with_bin(bin: &Path, child_pid: &Arc<Mutex<Option<u32>>>) -> Result<(), String> {
     // Try `vanguard daemon start` first (for LaunchAgent-managed daemon).
-    if let Ok(output) = Command::new(&bin).args(["daemon", "start"]).output() {
+    if let Ok(output) = Command::new(bin).args(["daemon", "start"]).output() {
         if output.status.success() {
             return Ok(());
         }
     }
 
-    // Fallback: launch `vanguard -no-web -no-sudo` detached in background.
-    let mut child = Command::new(&bin)
-        .args(["-no-web", "-no-sudo"])
+    // Fallback: launch `vanguard daemon run` detached in background.
+    let mut child = Command::new(bin)
+        .args(FALLBACK_DAEMON_ARGS)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -151,5 +156,45 @@ mod tests {
     #[test]
     fn find_binary_does_not_panic() {
         let _ = find_vanguard_binary();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fallback_spawns_daemon_run() {
+        use std::os::unix::fs::PermissionsExt;
+
+        assert_eq!(FALLBACK_DAEMON_ARGS, &["daemon", "run"]);
+
+        let test_dir =
+            env::temp_dir().join(format!("vanguard-daemon-test-{}", std::process::id()));
+        fs::create_dir_all(&test_dir).expect("create temp test dir");
+        let args_log = test_dir.join("args.log");
+        let stub_bin = test_dir.join("vanguard");
+
+        let script = format!(
+            "#!/bin/sh\nif [ \"$1\" = \"daemon\" ] && [ \"$2\" = \"start\" ]; then\n  exit 1\nfi\nprintf '%s' \"$*\" > \"{}\"\n",
+            args_log.display()
+        );
+        fs::write(&stub_bin, script).expect("write stub binary");
+        fs::set_permissions(&stub_bin, fs::Permissions::from_mode(0o755))
+            .expect("chmod stub binary");
+
+        let child_pid = Arc::new(Mutex::new(None));
+        let res = start_daemon_with_bin(&stub_bin, &child_pid);
+        assert!(res.is_ok(), "start_daemon_with_bin failed: {res:?}");
+
+        let mut recorded = String::new();
+        for _ in 0..50 {
+            if let Ok(content) = fs::read_to_string(&args_log) {
+                if !content.is_empty() {
+                    recorded = content;
+                    break;
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+
+        let _ = fs::remove_dir_all(&test_dir);
+        assert_eq!(recorded, "daemon run");
     }
 }
