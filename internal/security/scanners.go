@@ -499,17 +499,26 @@ func runNativeNPMAudit(
 	}
 }
 
+func pipAuditCandidates(lookPath func(string) (string, error)) [][]string {
+	if p, err := lookPath("pip-audit"); err == nil && p != "" {
+		return [][]string{{p}}
+	}
+	var candidates [][]string
+	if uvxPath, err := lookPath("uvx"); err == nil && uvxPath != "" {
+		candidates = append(candidates, []string{uvxPath, "pip-audit"})
+	}
+	if pyPath, err := lookPath("python3"); err == nil && pyPath != "" {
+		candidates = append(candidates, []string{pyPath, "-m", "pip_audit"})
+	}
+	return candidates
+}
+
 func runNativePipAudit(
 	ctx context.Context,
 	pkgs []domain.Package,
 	nameMgrToIdx map[string]int,
 	addFinding func(int, domain.Vulnerability),
 ) {
-	pipAuditPath, err := exec.LookPath("pip-audit")
-	if err != nil || pipAuditPath == "" {
-		return
-	}
-
 	var reqLines []string
 	for _, p := range pkgs {
 		switch strings.ToLower(p.Manager) {
@@ -518,6 +527,11 @@ func runNativePipAudit(
 		}
 	}
 	if len(reqLines) == 0 {
+		return
+	}
+
+	candidates := pipAuditCandidates(exec.LookPath)
+	if len(candidates) == 0 {
 		return
 	}
 
@@ -535,12 +549,6 @@ func runNativePipAudit(
 	subCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 
-	cmd := exec.CommandContext(subCtx, pipAuditPath, "-r", reqFile, "--format", "json", "--progress-spinner", "off", "--no-deps")
-	out, _ := cmd.Output()
-	if len(out) == 0 {
-		return
-	}
-
 	var parsed struct {
 		Dependencies []struct {
 			Name    string `json:"name"`
@@ -553,7 +561,25 @@ func runNativePipAudit(
 			} `json:"vulns"`
 		} `json:"dependencies"`
 	}
-	if err := json.Unmarshal(out, &parsed); err != nil {
+
+	parsedOK := false
+	for _, cand := range candidates {
+		if subCtx.Err() != nil {
+			break
+		}
+		args := append(append([]string(nil), cand[1:]...), "-r", reqFile, "--format", "json", "--progress-spinner", "off", "--no-deps")
+		cmd := exec.CommandContext(subCtx, cand[0], args...)
+		out, _ := cmd.Output()
+		idx := bytes.IndexByte(out, '{')
+		if idx == -1 {
+			continue
+		}
+		if err := json.Unmarshal(out[idx:], &parsed); err == nil {
+			parsedOK = true
+			break
+		}
+	}
+	if !parsedOK {
 		return
 	}
 

@@ -4,12 +4,15 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jankrloz/vanguard/internal/domain"
@@ -96,32 +99,35 @@ func runLoggedCommand(ctx context.Context, onEvent func(domain.UpgradeEvent), na
 	return out, err
 }
 
-// syncPackageManagers refreshes upstream package indexes (Tier 1 MPM sync) prior to scanning.
-func syncPackageManagers(ctx context.Context, ignoredManagers []string, onEvent func(domain.UpgradeEvent)) {
-	if _, err := exec.LookPath("mpm"); err != nil {
-		return
+func hasBunGlobalPackageJSON() bool {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return false
 	}
+	info, err := os.Stat(filepath.Join(home, ".bun", "install", "global", "package.json"))
+	return err == nil && !info.IsDir()
+}
 
-	syncCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-
+func buildMPMIgnoreArgs(ignoredManagers []string) []string {
 	args := []string{"--accessible", "--no-color"}
 	hasCPAN := false
 	hasGem := false
 	hasUV := false
+	hasBun := false
 	for _, ign := range ignoredManagers {
 		if !isSafeArg(ign) {
 			continue
 		}
 		args = append(args, "--no-"+ign)
-		if strings.EqualFold(ign, "cpan") {
+		switch strings.ToLower(ign) {
+		case "cpan":
 			hasCPAN = true
-		}
-		if strings.EqualFold(ign, "gem") {
+		case "gem":
 			hasGem = true
-		}
-		if strings.EqualFold(ign, "uv") {
+		case "uv":
 			hasUV = true
+		case "bun":
+			hasBun = true
 		}
 	}
 	if !hasCPAN {
@@ -133,7 +139,22 @@ func syncPackageManagers(ctx context.Context, ignoredManagers []string, onEvent 
 	if !hasUV && os.Getenv("VIRTUAL_ENV") == "" {
 		args = append(args, "--no-uv")
 	}
-	args = append(args, "sync")
+	if !hasBun && !hasBunGlobalPackageJSON() {
+		args = append(args, "--no-bun")
+	}
+	return args
+}
+
+// syncPackageManagers refreshes upstream package indexes (Tier 1 MPM sync) prior to scanning.
+func syncPackageManagers(ctx context.Context, ignoredManagers []string, onEvent func(domain.UpgradeEvent)) {
+	if _, err := exec.LookPath("mpm"); err != nil {
+		return
+	}
+
+	syncCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+
+	args := append(buildMPMIgnoreArgs(ignoredManagers), "sync")
 
 	_, _ = runLoggedCommand(syncCtx, onEvent, "mpm", args...)
 }
@@ -165,17 +186,33 @@ func scanTopgrade(ctx context.Context, ignoredManagers []string, onEvent func(do
 		return nil
 	}
 
-	subCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
-	defer cancel()
+	var (
+		wg           sync.WaitGroup
+		out          []byte
+		err          error
+		pendingMacOS bool
+	)
 
-	out, err := runLoggedCommand(subCtx, onEvent, "topgrade", "--dry-run", "--no-retry")
-	if err != nil && len(out) == 0 {
-		return nil
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		subCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		defer cancel()
+		out, err = runLoggedCommand(subCtx, onEvent, "topgrade", "--dry-run", "--no-retry")
+	}()
+
+	if !isManagerIgnored("macos", ignoredManagers) && !isManagerIgnored("system", ignoredManagers) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			pendingMacOS = hasPendingMacOSUpdates(ctx, onEvent)
+		}()
 	}
 
-	pendingMacOS := false
-	if !isManagerIgnored("macos", ignoredManagers) && !isManagerIgnored("system", ignoredManagers) {
-		pendingMacOS = hasPendingMacOSUpdates(ctx, onEvent)
+	wg.Wait()
+
+	if err != nil && len(out) == 0 {
+		return nil
 	}
 
 	return ParseTopgradeDryRun(bytes.NewReader(out), ignoredManagers, pendingMacOS)
@@ -259,9 +296,9 @@ func ParseTopgradeDryRun(r io.Reader, ignoredManagers []string, hasMacOSUpdates 
 					Manager:        "topgrade",
 					CurrentVersion: probeToolVersion("uv", "--version"),
 					LatestVersion:  "latest",
-					ChangeType:     domain.ChangeMinor,
-					Safe:           true,
-					Selected:       true,
+					ChangeType:     domain.ChangeUnknown,
+					Safe:           false,
+					Selected:       false,
 					Description:    "uv Python package manager self-update",
 					SourceURL:      DeriveSourceURL("uv", "uv"),
 				})
@@ -284,6 +321,14 @@ func ParseTopgradeDryRun(r io.Reader, ignoredManagers []string, hasMacOSUpdates 
 		}
 		seen[meta.step] = true
 
+		// Only system (verified via softwareupdate --list) has confirmed pending updates;
+		// self-updaters merely emit `Dry running:` with no outdated check.
+		verifiedPending := meta.step == "system"
+		changeType := domain.ChangeUnknown
+		if verifiedPending {
+			changeType = domain.ChangeMinor
+		}
+
 		curVer := detectLocalStepVersion(meta.step)
 		pkgs = append(pkgs, domain.Package{
 			ID:             "topgrade:" + meta.step,
@@ -291,9 +336,9 @@ func ParseTopgradeDryRun(r io.Reader, ignoredManagers []string, hasMacOSUpdates 
 			Manager:        "topgrade",
 			CurrentVersion: curVer,
 			LatestVersion:  "latest",
-			ChangeType:     domain.ChangeMinor,
-			Safe:           true,
-			Selected:       true,
+			ChangeType:     changeType,
+			Safe:           verifiedPending,
+			Selected:       verifiedPending,
 			Description:    meta.desc,
 			SourceURL:      DeriveSourceURL(meta.step, meta.step),
 		})
@@ -309,7 +354,7 @@ func detectLocalStepVersion(step string) string {
 	case "antigravity_cli":
 		return probeToolVersion("agy", "--version")
 	case "hermes_agent":
-		return probeToolVersion("hermes", "--version")
+		return readHermesLocalVersion()
 	case "cursor_agent":
 		return probeToolVersion("cursor-agent", "--version")
 	case "codex":
@@ -323,6 +368,33 @@ func detectLocalStepVersion(step string) string {
 	default:
 		return "installed"
 	}
+}
+
+// readHermesLocalVersion reads the local Hermes version from ~/.hermes/hermes-agent
+// without spawning `hermes --version` (which blocks on git ls-remote).
+func readHermesLocalVersion() string {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return "installed"
+	}
+	stampPath := filepath.Join(home, ".hermes", "hermes-agent", "install-stamp.json")
+	data, err := os.ReadFile(stampPath)
+	if err != nil {
+		return "installed"
+	}
+	var stamp struct {
+		DisplayVersion string `json:"displayVersion"`
+		BaseVersion    string `json:"baseVersion"`
+	}
+	if json.Unmarshal(data, &stamp) != nil {
+		return "installed"
+	}
+	for _, candidate := range []string{stamp.DisplayVersion, stamp.BaseVersion} {
+		if m := semverExtractRe.FindStringSubmatch(candidate); len(m) == 2 {
+			return m[1]
+		}
+	}
+	return "installed"
 }
 
 var semverExtractRe = regexp.MustCompile(`v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)`)
@@ -383,39 +455,79 @@ func scanMole(ctx context.Context, existing []domain.Package, ignoredManagers []
 	}
 }
 
+func hasAPMManifest(dir string) bool {
+	for _, name := range []string{"apm.yml", "apm.lock"} {
+		if _, err := os.Stat(filepath.Join(dir, name)); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+func scanSkills(ctx context.Context, ignoredManagers []string, onEvent func(domain.UpgradeEvent)) []domain.Package {
+	if isManagerIgnored("skills", ignoredManagers) {
+		return nil
+	}
+	if _, err := exec.LookPath("skills"); err != nil {
+		return nil
+	}
+	subCtx, cancel := context.WithTimeout(ctx, 65*time.Second)
+	defer cancel()
+	out, _ := runLoggedCommand(subCtx, onEvent, "skills", "check")
+	return ParseSkillsCheckOutput(bytes.NewReader(out))
+}
+
+func scanAPM(ctx context.Context, ignoredManagers []string, onEvent func(domain.UpgradeEvent)) []domain.Package {
+	if isManagerIgnored("apm", ignoredManagers) || !hasAPMManifest(".") {
+		return nil
+	}
+	if _, err := exec.LookPath("apm"); err != nil {
+		return nil
+	}
+	verCtx, verCancel := context.WithTimeout(ctx, 2*time.Second)
+	verOut, verErr := exec.CommandContext(verCtx, "apm", "--version").CombinedOutput()
+	verCancel()
+	if verErr == nil && strings.Contains(string(verOut), "Agent Package Manager") {
+		subCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		out, _ := runLoggedCommand(subCtx, onEvent, "apm", "outdated")
+		return ParseAPMOutdatedOutput(bytes.NewReader(out))
+	}
+	return nil
+}
+
 // scanCustom probes Tier 4 custom ecosystems not covered by MPM, Topgrade, or Mole:
 //   - `skills check` (npx skills global skill updates)
 //   - `apm outdated` (Agent Package Manager, distinct from Atom apm)
 func scanCustom(ctx context.Context, ignoredManagers []string, onEvent func(domain.UpgradeEvent)) []domain.Package {
-	var pkgs []domain.Package
+	var (
+		wg         sync.WaitGroup
+		skillsPkgs []domain.Package
+		apmPkgs    []domain.Package
+	)
 
-	if !isManagerIgnored("skills", ignoredManagers) {
-		if _, err := exec.LookPath("skills"); err == nil {
-			subCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
-			out, _ := runLoggedCommand(subCtx, onEvent, "skills", "check")
-			cancel()
-			pkgs = append(pkgs, ParseSkillsCheckOutput(bytes.NewReader(out))...)
-		}
-	}
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		skillsPkgs = scanSkills(ctx, ignoredManagers, onEvent)
+	}()
+	go func() {
+		defer wg.Done()
+		apmPkgs = scanAPM(ctx, ignoredManagers, onEvent)
+	}()
+	wg.Wait()
 
-	if !isManagerIgnored("apm", ignoredManagers) {
-		if _, err := exec.LookPath("apm"); err == nil {
-			verCtx, verCancel := context.WithTimeout(ctx, 2*time.Second)
-			verOut, verErr := exec.CommandContext(verCtx, "apm", "--version").CombinedOutput()
-			verCancel()
-			if verErr == nil && strings.Contains(string(verOut), "Agent Package Manager") {
-				subCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-				out, _ := runLoggedCommand(subCtx, onEvent, "apm", "outdated")
-				cancel()
-				pkgs = append(pkgs, ParseAPMOutdatedOutput(bytes.NewReader(out))...)
-			}
-		}
-	}
-
+	pkgs := make([]domain.Package, 0, len(skillsPkgs)+len(apmPkgs))
+	pkgs = append(pkgs, skillsPkgs...)
+	pkgs = append(pkgs, apmPkgs...)
 	return pkgs
 }
 
-var skillsUpdateLineRe = regexp.MustCompile(`^[•\-\*]\s+([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*)`)
+var (
+	ansiEscapeRe            = regexp.MustCompile(`\x1b\[[0-9;]*[A-Za-z]`)
+	skillsUpdateLineRe      = regexp.MustCompile(`^[•\-\*]\s+([A-Za-z0-9_.:-]+(?:/[A-Za-z0-9_.:-]+)*)`)
+	skillsArrowUpdateLineRe = regexp.MustCompile(`^↑\s+([A-Za-z0-9_.:-]+(?:/[A-Za-z0-9_.:-]+)*)\s+has an update\b`)
+)
 
 // ParseSkillsCheckOutput parses `skills check` output for skills with available updates.
 func ParseSkillsCheckOutput(r io.Reader) []domain.Package {
@@ -425,7 +537,7 @@ func ParseSkillsCheckOutput(r io.Reader) []domain.Package {
 
 	sc := bufio.NewScanner(r)
 	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
+		line := strings.TrimSpace(ansiEscapeRe.ReplaceAllString(sc.Text(), ""))
 		if line == "" {
 			continue
 		}
@@ -438,28 +550,31 @@ func ParseSkillsCheckOutput(r io.Reader) []domain.Package {
 			inUpdates = false
 			continue
 		}
-		if !inUpdates {
+
+		var name string
+		if m := skillsArrowUpdateLineRe.FindStringSubmatch(line); len(m) == 2 {
+			name = m[1]
+		} else if inUpdates {
+			if m := skillsUpdateLineRe.FindStringSubmatch(line); len(m) == 2 {
+				name = m[1]
+			}
+		}
+		if name == "" || seen[name] {
 			continue
 		}
-		if m := skillsUpdateLineRe.FindStringSubmatch(line); len(m) == 2 {
-			name := m[1]
-			if seen[name] {
-				continue
-			}
-			seen[name] = true
-			pkgs = append(pkgs, domain.Package{
-				ID:             "skills:" + name,
-				Name:           name,
-				Manager:        "skills",
-				CurrentVersion: "installed",
-				LatestVersion:  "latest",
-				ChangeType:     domain.ChangeMinor,
-				Safe:           true,
-				Selected:       true,
-				Description:    fetchSkillDescription(name),
-				SourceURL:      DeriveSourceURL("skills", name),
-			})
-		}
+		seen[name] = true
+		pkgs = append(pkgs, domain.Package{
+			ID:             "skills:" + name,
+			Name:           name,
+			Manager:        "skills",
+			CurrentVersion: "installed",
+			LatestVersion:  "latest",
+			ChangeType:     domain.ChangeMinor,
+			Safe:           true,
+			Selected:       true,
+			Description:    fetchSkillDescription(name),
+			SourceURL:      DeriveSourceURL("skills", name),
+		})
 	}
 	return pkgs
 }

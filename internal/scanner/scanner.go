@@ -126,21 +126,63 @@ func (s *Scanner) Scan(ctx context.Context) (*domain.ScanResult, error) {
 func (s *Scanner) ScanWithEvents(ctx context.Context, onEvent func(domain.UpgradeEvent)) (*domain.ScanResult, error) {
 	cfg, _ := config.Load()
 
-	emitScanLog(onEvent, "▶ Syncing package indexes & scanning (MPM → Topgrade → Mole → Custom)...")
-
-	// 0. Best-effort index sync so outdated checks are fresh
-	syncPackageManagers(ctx, cfg.Packages.IgnoredManagers, onEvent)
-
-	// 1. Tier 1: Discover outdated packages via mpm
-	packages, err := s.scanMPM(ctx, cfg.Packages.IgnoredManagers, onEvent)
-	if err != nil {
-		return nil, fmt.Errorf("mpm scan failed: %w", err)
+	var safeOnEvent func(domain.UpgradeEvent)
+	if onEvent != nil {
+		var eventMu sync.Mutex
+		safeOnEvent = func(ev domain.UpgradeEvent) {
+			eventMu.Lock()
+			defer eventMu.Unlock()
+			onEvent(ev)
+		}
 	}
 
-	seen := make(map[string]bool, len(packages))
-	for _, p := range packages {
-		seen[p.ID] = true
+	emitScanLog(safeOnEvent, "▶ Syncing package indexes & scanning (MPM ‖ Topgrade ‖ Mole ‖ Custom)...")
+
+	var (
+		wg           sync.WaitGroup
+		mpmPkgs      []domain.Package
+		mpmErr       error
+		topgradePkgs []domain.Package
+		molePkgs     []domain.Package
+		skillsPkgs   []domain.Package
+		apmPkgs      []domain.Package
+	)
+
+	wg.Add(5)
+	// Tier 1: Index sync followed by MPM outdated scan
+	go func() {
+		defer wg.Done()
+		syncPackageManagers(ctx, cfg.Packages.IgnoredManagers, safeOnEvent)
+		mpmPkgs, mpmErr = s.scanMPM(ctx, cfg.Packages.IgnoredManagers, safeOnEvent)
+	}()
+	// Tier 2: Topgrade-exclusive ecosystems & self-updates (+ softwareupdate)
+	go func() {
+		defer wg.Done()
+		topgradePkgs = scanTopgrade(ctx, cfg.Packages.IgnoredManagers, safeOnEvent)
+	}()
+	// Tier 3: Mole standalone self-update
+	go func() {
+		defer wg.Done()
+		molePkgs = scanMole(ctx, nil, cfg.Packages.IgnoredManagers, safeOnEvent)
+	}()
+	// Tier 4A: `skills check`
+	go func() {
+		defer wg.Done()
+		skillsPkgs = scanSkills(ctx, cfg.Packages.IgnoredManagers, safeOnEvent)
+	}()
+	// Tier 4B: `apm outdated`
+	go func() {
+		defer wg.Done()
+		apmPkgs = scanAPM(ctx, cfg.Packages.IgnoredManagers, safeOnEvent)
+	}()
+	wg.Wait()
+
+	if mpmErr != nil {
+		return nil, fmt.Errorf("mpm scan failed: %w", mpmErr)
 	}
+
+	packages := make([]domain.Package, 0, len(mpmPkgs)+len(topgradePkgs)+len(molePkgs)+len(skillsPkgs)+len(apmPkgs))
+	seen := make(map[string]bool, len(mpmPkgs))
 	appendUnique := func(extra []domain.Package) {
 		for _, p := range extra {
 			if !seen[p.ID] {
@@ -150,16 +192,25 @@ func (s *Scanner) ScanWithEvents(ctx context.Context, onEvent func(domain.Upgrad
 		}
 	}
 
-	// 2. Tier 2: Topgrade-exclusive ecosystems & self-updates
-	appendUnique(scanTopgrade(ctx, cfg.Packages.IgnoredManagers, onEvent))
+	// Deterministic merge/dedup order: MPM -> Topgrade -> Mole -> Skills -> APM
+	appendUnique(mpmPkgs)
+	appendUnique(topgradePkgs)
 
-	// 3. Tier 3: Mole standalone self-update
-	appendUnique(scanMole(ctx, packages, cfg.Packages.IgnoredManagers, onEvent))
+	hasBrewMole := false
+	for _, p := range packages {
+		if strings.EqualFold(p.Name, "mole") && (p.Manager == "brew" || p.Manager == "cask") {
+			hasBrewMole = true
+			break
+		}
+	}
+	if !hasBrewMole {
+		appendUnique(molePkgs)
+	}
 
-	// 4. Tier 4: Custom probes (`skills check`, `apm outdated`)
-	appendUnique(scanCustom(ctx, cfg.Packages.IgnoredManagers, onEvent))
+	appendUnique(skillsPkgs)
+	appendUnique(apmPkgs)
 
-	// 2. Apply persistent config pins
+	// 2. Apply persistent config pins before security enrichment
 	for i := range packages {
 		if cfg.IsPinned(packages[i].ID) || cfg.IsPinned(packages[i].Name) {
 			packages[i].Pinned = true
@@ -174,6 +225,61 @@ func (s *Scanner) ScanWithEvents(ctx context.Context, onEvent func(domain.Upgrad
 	// 4. Enrich package descriptions
 	enrichDescriptions(ctx, packages)
 
+	// 5. Enforce security policy (MinSeverity, AutoSelectCVE, Pinned) & compute summary
+	summary := applySecurityPolicy(packages, cfg)
+
+	// 6. Sort: Critical/CVEs first, then Safe, then Major
+	sort.SliceStable(packages, func(i, j int) bool {
+		rI, rJ := packageRank(packages[i]), packageRank(packages[j])
+		if rI != rJ {
+			return rI < rJ
+		}
+		return packages[i].Name < packages[j].Name
+	})
+
+	return &domain.ScanResult{
+		Packages: packages,
+		Summary:  summary,
+	}, nil
+}
+
+func normalizeSeverity(sev string) string {
+	switch strings.ToUpper(strings.TrimSpace(sev)) {
+	case "CRITICAL":
+		return "CRITICAL"
+	case "HIGH":
+		return "HIGH"
+	case "MEDIUM", "MODERATE":
+		return "MEDIUM"
+	case "LOW":
+		return "LOW"
+	default:
+		return "HIGH"
+	}
+}
+
+func severityRank(sev string) int {
+	switch strings.ToUpper(strings.TrimSpace(sev)) {
+	case "CRITICAL":
+		return 0
+	case "HIGH":
+		return 1
+	case "MEDIUM", "MODERATE":
+		return 2
+	case "LOW":
+		return 3
+	default:
+		return 3
+	}
+}
+
+func meetsMinSeverity(sev, minSev string) bool {
+	return severityRank(sev) <= severityRank(normalizeSeverity(minSev))
+}
+
+// applySecurityPolicy enforces config pins, AutoSelectCVE, and MinSeverity on enriched packages
+// without stripping attached Vulnerabilities, and returns the resulting ScanSummary.
+func applySecurityPolicy(packages []domain.Package, cfg config.Config) domain.ScanSummary {
 	safeCount := 0
 	majorCount := 0
 	pinnedCount := 0
@@ -183,20 +289,32 @@ func (s *Scanner) ScanWithEvents(ctx context.Context, onEvent func(domain.Upgrad
 	mediumCount := 0
 	lowCount := 0
 
-	// 4. Calculate summaries
-	for _, p := range packages {
-		if p.Pinned {
-			pinnedCount++
+	minSev := normalizeSeverity(cfg.Security.MinSeverity)
+
+	for i := range packages {
+		p := &packages[i]
+		if cfg.IsPinned(p.ID) || cfg.IsPinned(p.Name) {
+			p.Pinned = true
 		}
+
+		meetsSev := p.HasVulnerability && meetsMinSeverity(p.MaxSeverity, minSev)
+
+		if p.Pinned {
+			p.Selected = false
+			pinnedCount++
+		} else {
+			p.Selected = p.Safe || (cfg.Security.AutoSelectCVE && meetsSev)
+		}
+
 		if p.Safe {
 			safeCount++
 		}
 		if p.ChangeType == domain.ChangeMajor {
 			majorCount++
 		}
-		if p.HasVulnerability {
+		if meetsSev {
 			securityFixCount++
-			switch strings.ToUpper(p.MaxSeverity) {
+			switch strings.ToUpper(strings.TrimSpace(p.MaxSeverity)) {
 			case "CRITICAL":
 				criticalCount++
 			case "HIGH":
@@ -209,29 +327,17 @@ func (s *Scanner) ScanWithEvents(ctx context.Context, onEvent func(domain.Upgrad
 		}
 	}
 
-	// 5. Sort: Critical/CVEs first, then Safe, then Major
-	sort.SliceStable(packages, func(i, j int) bool {
-		rI, rJ := packageRank(packages[i]), packageRank(packages[j])
-		if rI != rJ {
-			return rI < rJ
-		}
-		return packages[i].Name < packages[j].Name
-	})
-
-	return &domain.ScanResult{
-		Packages: packages,
-		Summary: domain.ScanSummary{
-			TotalPackages:    len(packages),
-			SafeCount:        safeCount,
-			MajorCount:       majorCount,
-			PinnedCount:      pinnedCount,
-			SecurityFixCount: securityFixCount,
-			CriticalCount:    criticalCount,
-			HighCount:        highCount,
-			MediumCount:      mediumCount,
-			LowCount:         lowCount,
-		},
-	}, nil
+	return domain.ScanSummary{
+		TotalPackages:    len(packages),
+		SafeCount:        safeCount,
+		MajorCount:       majorCount,
+		PinnedCount:      pinnedCount,
+		SecurityFixCount: securityFixCount,
+		CriticalCount:    criticalCount,
+		HighCount:        highCount,
+		MediumCount:      mediumCount,
+		LowCount:         lowCount,
+	}
 }
 
 func isSafeArg(s string) bool {
@@ -259,48 +365,7 @@ func (s *Scanner) scanMPM(ctx context.Context, ignoredManagers []string, onEvent
 	scanCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 
-	args := []string{
-		"--accessible", "--no-color",
-	}
-
-	// Add ignore flags
-	hasCPAN := false
-	hasGem := false
-	hasUV := false
-	for _, ign := range ignoredManagers {
-		if !isSafeArg(ign) {
-			continue
-		}
-		args = append(args, "--no-"+ign)
-		if strings.EqualFold(ign, "cpan") {
-			hasCPAN = true
-		}
-		if strings.EqualFold(ign, "gem") {
-			hasGem = true
-		}
-		if strings.EqualFold(ign, "uv") {
-			hasUV = true
-		}
-	}
-
-	// Exclude macOS system Perl CPAN dual-lived core packages (2,140 modules) by default
-	if !hasCPAN {
-		args = append(args, "--no-cpan")
-	}
-
-	// Exclude macOS SIP-protected system Ruby 2.6 (/usr/bin/gem) unless user Ruby is active
-	if !hasGem && isMacOSSystemGem() {
-		args = append(args, "--no-gem")
-	}
-
-	// Exclude mpm's virtualenv-only `uv` pip plugin when no VIRTUAL_ENV is active
-	// (global uv tools are managed via `uvx`; outside a venv `uv pip` inspects uv's
-	// read-only ~/.local/share/uv/python interpreter which uv forbids modifying).
-	if !hasUV && os.Getenv("VIRTUAL_ENV") == "" {
-		args = append(args, "--no-uv")
-	}
-
-	args = append(args, "outdated", "--columns", "manager_id,package_id,installed_version,latest_version")
+	args := append(buildMPMIgnoreArgs(ignoredManagers), "outdated", "--columns", "manager_id,package_id,installed_version,latest_version")
 
 	out, err := runLoggedCommand(scanCtx, onEvent, "mpm", args...)
 	if err != nil && len(out) == 0 {
@@ -310,20 +375,54 @@ func (s *Scanner) scanMPM(ctx context.Context, ignoredManagers []string, onEvent
 	return ParseMPMOutput(bytes.NewReader(out)), nil
 }
 
+func runeIndex(s, substr string) int {
+	idx := strings.Index(s, substr)
+	if idx < 0 {
+		return -1
+	}
+	return len([]rune(s[:idx]))
+}
+
+func sliceColumn(runes []rune, start, end int) string {
+	if start < 0 || start >= len(runes) {
+		return ""
+	}
+	if end < 0 || end > len(runes) {
+		end = len(runes)
+	}
+	if end <= start {
+		return ""
+	}
+	return strings.TrimSpace(string(runes[start:end]))
+}
+
 // ParseMPMOutput parses tabular output from `mpm --accessible --no-color outdated`.
 func ParseMPMOutput(r io.Reader) []domain.Package {
-	var packages []domain.Package
+	type rawMPMRow struct {
+		mgr       string
+		pkgID     string
+		installed string
+		latest    string
+	}
+
+	var rows []rawMPMRow
 	scanner := bufio.NewScanner(r)
 
 	inTable := false
+	colPkg, colInst, colLat := -1, -1, -1
+
 	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
+		rawLine := scanner.Text()
+		line := strings.TrimSpace(rawLine)
 		if line == "" || strings.HasPrefix(line, "warning:") || strings.HasPrefix(line, "error:") {
 			continue
 		}
 
 		if strings.HasPrefix(line, "Manager") && strings.Contains(line, "Package ID") {
 			inTable = true
+			colPkg = runeIndex(rawLine, "Package ID")
+			colInst = runeIndex(rawLine, "Installed version")
+			colLat = runeIndex(rawLine, "Latest version")
 			continue
 		}
 
@@ -335,32 +434,63 @@ func ParseMPMOutput(r io.Reader) []domain.Package {
 			continue
 		}
 
+		hasLeadingSpace := len(rawLine) > 0 && (rawLine[0] == ' ' || rawLine[0] == '\t')
 		fields := strings.Fields(line)
-		if len(fields) >= 4 {
-			mgr := fields[0]
-			pkgID := fields[1]
-			installed := fields[2]
-			latest := fields[3]
 
-			if strings.EqualFold(mgr, "uvx") && isGitOrPathUVXTool(pkgID) {
-				continue
+		if hasLeadingSpace && len(rows) > 0 && len(fields) < 4 {
+			last := &rows[len(rows)-1]
+			if colPkg > 0 && colInst > colPkg && colLat > colInst {
+				runes := []rune(rawLine)
+				if pkgPart := sliceColumn(runes, colPkg, colInst); pkgPart != "" {
+					last.pkgID += pkgPart
+				}
+				if instPart := sliceColumn(runes, colInst, colLat); instPart != "" {
+					last.installed += instPart
+				}
+				if latPart := sliceColumn(runes, colLat, len(runes)); latPart != "" {
+					last.latest += latPart
+				}
+			} else if len(fields) == 2 {
+				last.installed += fields[0]
+				last.latest += fields[1]
+			} else if len(fields) == 1 {
+				last.latest += fields[0]
 			}
-
-			changeType, safe := domain.ClassifyChange(installed, latest)
-			pkg := domain.Package{
-				ID:             fmt.Sprintf("%s:%s", mgr, pkgID),
-				Name:           pkgID,
-				Manager:        mgr,
-				CurrentVersion: installed,
-				LatestVersion:  latest,
-				ChangeType:     changeType,
-				Safe:           safe,
-				Pinned:         false,
-				Selected:       safe,
-				SourceURL:      DeriveSourceURL(mgr, pkgID),
-			}
-			packages = append(packages, pkg)
+			continue
 		}
+
+		if len(fields) >= 4 {
+			rows = append(rows, rawMPMRow{
+				mgr:       fields[0],
+				pkgID:     fields[1],
+				installed: fields[2],
+				latest:    fields[3],
+			})
+		}
+	}
+
+	packages := make([]domain.Package, 0, len(rows))
+	for _, row := range rows {
+		if row.installed == row.latest {
+			continue
+		}
+		if strings.EqualFold(row.mgr, "uvx") && isGitOrPathUVXTool(row.pkgID) {
+			continue
+		}
+
+		changeType, safe := domain.ClassifyChange(row.installed, row.latest)
+		packages = append(packages, domain.Package{
+			ID:             fmt.Sprintf("%s:%s", row.mgr, row.pkgID),
+			Name:           row.pkgID,
+			Manager:        row.mgr,
+			CurrentVersion: row.installed,
+			LatestVersion:  row.latest,
+			ChangeType:     changeType,
+			Safe:           safe,
+			Pinned:         false,
+			Selected:       safe,
+			SourceURL:      DeriveSourceURL(row.mgr, row.pkgID),
+		})
 	}
 
 	return packages
@@ -550,7 +680,7 @@ func enrichDescriptions(ctx context.Context, packages []domain.Package) {
 			case "cargo", "rust":
 				reqURL := fmt.Sprintf("https://crates.io/api/v1/crates/%s", url.PathEscape(p.Name))
 				if req, err := http.NewRequestWithContext(ctx, "GET", reqURL, nil); err == nil {
-					req.Header.Set("User-Agent", "vanguard-cli/0.4.0")
+					req.Header.Set("User-Agent", "vanguard-cli/0.5.0")
 					if resp, err := client.Do(req); err == nil {
 						var data struct {
 							Crate struct {
