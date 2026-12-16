@@ -1,3 +1,25 @@
+## [0.6.0](https://github.com/jankrloz/vanguard/compare/v0.5.0...v0.6.0) (2026-12-16)
+
+### Features
+
+* **cli,server:** add JSON check, pin/config CLI, op cancel, and config API ([e3e7b96](https://github.com/jankrloz/vanguard/commit/e3e7b96151bf4f4c6c84bcbfd3729f8fabc8e573))
+* **cli:** add daemon, status, app commands and daemon config flags ([8204840](https://github.com/jankrloz/vanguard/commit/8204840ba0e41bed7cfe6718e344dd32b34d02af))
+* **daemon,config,server:** add background daemon, launchd support, and cached API ([ba6da04](https://github.com/jankrloz/vanguard/commit/ba6da04e873d30ac85c4cd8297084fc746c8916a))
+* **scanner,server,web:** stream live scan logs and decouple status fetch ([7f16c82](https://github.com/jankrloz/vanguard/commit/7f16c8288e7b86b937db2bb35c3d4317c4b9e96c))
+* **tauri:** add macOS menu bar and desktop app wrapping web UI ([4b949cc](https://github.com/jankrloz/vanguard/commit/4b949ccbd8a57541dcb5713394eea6f1625ef7ba))
+* **web:** add settings modal, per-package results, abort controls, and vp check fixes ([1e64da3](https://github.com/jankrloz/vanguard/commit/1e64da3ffb300b7ccbfb3af576545ba6cf2ba89a))
+
+### Bug Fixes
+
+* **cli:** apply --security-only, --manager, and --limit filters to vg check --json ([3621b81](https://github.com/jankrloz/vanguard/commit/3621b8164cb78be89f9b9b2869badd28d123e6e8))
+* **scanner,security:** harden parsers, parallelize tiers, and enforce security policy ([442a58a](https://github.com/jankrloz/vanguard/commit/442a58aac4025f9c986012a4be9ac660ed51ada0))
+* **tauri:** use desktop bundle id and daemon run fallback ([ba9fdbf](https://github.com/jankrloz/vanguard/commit/ba9fdbf3eb9568afed286aa0489bc840af80f3e2))
+* **web:** respect backend package selection policy on scan load ([eaf15c4](https://github.com/jankrloz/vanguard/commit/eaf15c49081c65701fb9c3fc1790ba2ecff867e0))
+
+### Code Refactoring
+
+* **monorepo:** move web and desktop into apps/ workspace ([135aa88](https://github.com/jankrloz/vanguard/commit/135aa88459e75d55a11607b9a8736693cf45eee9))
+
 ## [0.5.0](https://github.com/jankrloz/vanguard/compare/v0.4.0...v0.5.0) (2026-11-21)
 
 ### Features
