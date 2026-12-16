@@ -33,7 +33,10 @@ func printUsage() {
 	fmt.Printf("  %s\n", ui.StyleWhiteBold.Render("COMMANDS"))
 	cmds := [][2]string{
 		{"check", "Scan packages and print security status table (exits 1 on urgent CVEs)"},
+		{"status", "Show instant cached scan & daemon status without running a slow scan (--json)"},
 		{"apply", "Execute CLI package upgrades in terminal (--all, --security-only, --major, --force, -y)"},
+		{"daemon", "Manage background daemon & LaunchAgent (run, install, uninstall, start, stop, restart, status, logs)"},
+		{"app", "Launch the Vanguard.app macOS menu bar & desktop application"},
 		{"doctor", "Run diagnostic health checks across all package managers via MPM doctor"},
 		{"audit", "Run macOS security posture audit via Raccoon (SIP, Gatekeeper, FileVault, ports)"},
 		{"clean", "Reclaim disk space across package managers and system caches via MPM & Topgrade"},
@@ -45,7 +48,7 @@ func printUsage() {
 		{"history", "View persistent upgrade audit trail (~/.local/state/vanguard/history.jsonl)"},
 		{"pin", "Pin a package ID to hold it back from automatic upgrades (vg pin <pkgID>)"},
 		{"unpin", "Remove a package ID pin so it can be upgraded again (vg unpin <pkgID>)"},
-		{"config", "Inspect or update Vanguard config (--min-severity, --auto-select-cve, --ignore-manager, --unignore-manager)"},
+		{"config", "Inspect or update Vanguard config (--min-severity, --auto-select-cve, --interval, --port, --notify-cves, --notify-outdated)"},
 		{"monitor", "Run background security monitor daemon with desktop alert notifications"},
 		{"dashboard", "Launch interactive Web Control Center (default)"},
 		{"version", "Print Vanguard version and platform information"},
@@ -78,8 +81,14 @@ func main() {
 		switch cmd {
 		case "check":
 			os.Exit(runCheck(ctx, os.Args[2:]))
+		case "status":
+			os.Exit(runStatus(os.Args[2:]))
 		case "apply":
 			os.Exit(runApply(ctx, os.Args[2:]))
+		case "daemon":
+			os.Exit(runDaemon(ctx, os.Args[2:]))
+		case "app":
+			os.Exit(runApp(os.Args[2:]))
 		case "doctor":
 			os.Exit(runDoctor(ctx, os.Args[2:]))
 		case "audit":

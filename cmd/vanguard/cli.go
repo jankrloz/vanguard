@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -915,12 +916,21 @@ func runPin(args []string, wantPin bool) int {
 }
 
 func runConfig(args []string) int {
-	fs := flag.NewFlagSet("config", flag.ExitOnError)
+	fs := flag.NewFlagSet("config", flag.ContinueOnError)
 	minSev := fs.String("min-severity", "", "Minimum severity threshold for exit 1 and alerts (CRITICAL, HIGH, MEDIUM, LOW)")
 	autoSelectCVE := fs.Bool("auto-select-cve", true, "Automatically select packages with known CVEs")
 	ignoreMgr := fs.String("ignore-manager", "", "Add a package manager to ignored_managers")
 	unignoreMgr := fs.String("unignore-manager", "", "Remove a package manager from ignored_managers")
-	_ = fs.Parse(args)
+	interval := fs.String("interval", "", "Background daemon scan interval (e.g. 30m, 1h)")
+	port := fs.Int("port", 0, "Background daemon HTTP port (1-65535)")
+	notifyCVEs := fs.Bool("notify-cves", true, "Send desktop notifications when new CVEs are detected")
+	notifyOutdated := fs.Bool("notify-outdated", true, "Send desktop notifications when new outdated packages are detected")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
 
 	setFlags := make(map[string]bool)
 	fs.Visit(func(f *flag.Flag) {
@@ -976,6 +986,28 @@ func runConfig(args []string) int {
 			}
 			cfg.Packages.IgnoredManagers = filtered
 		}
+		if setFlags["interval"] {
+			trimmed := strings.TrimSpace(*interval)
+			d, durErr := time.ParseDuration(trimmed)
+			if durErr != nil || d <= 0 {
+				fmt.Fprintf(os.Stderr, "  %s\n", ui.StyleRoseBold.Render(fmt.Sprintf("✗ Invalid --interval %q (expected positive duration such as 30m or 1h)", *interval)))
+				return 1
+			}
+			cfg.Daemon.Interval = trimmed
+		}
+		if setFlags["port"] {
+			if *port < 1 || *port > 65535 {
+				fmt.Fprintf(os.Stderr, "  %s\n", ui.StyleRoseBold.Render(fmt.Sprintf("✗ Invalid --port %d (expected 1-65535)", *port)))
+				return 1
+			}
+			cfg.Daemon.Port = *port
+		}
+		if setFlags["notify-cves"] {
+			cfg.Daemon.NotifyOnCVEs = *notifyCVEs
+		}
+		if setFlags["notify-outdated"] {
+			cfg.Daemon.NotifyOnOutdated = *notifyOutdated
+		}
 
 		if err := config.Save(cfg); err != nil {
 			fmt.Fprintf(os.Stderr, "  %s\n", ui.StyleRoseBold.Render(fmt.Sprintf("✗ Failed to save config: %v", err)))
@@ -993,10 +1025,15 @@ func runConfig(args []string) int {
 		pinnedStr = strings.Join(cfg.Packages.Pinned, ", ")
 	}
 
-	fmt.Printf("  %s %s\n", ui.StyleSubtle.Render("Config file:     "), ui.StyleZinc.Render(config.ConfigPath()))
-	fmt.Printf("  %s %s\n", ui.StyleSubtle.Render("min_severity:    "), ui.StyleWhiteBold.Render(cfg.Security.MinSeverity))
-	fmt.Printf("  %s %s\n", ui.StyleSubtle.Render("auto_select_cve: "), ui.StyleWhiteBold.Render(fmt.Sprintf("%v", cfg.Security.AutoSelectCVE)))
-	fmt.Printf("  %s %s\n", ui.StyleSubtle.Render("ignored_managers:"), ui.StyleWhiteBold.Render(ignoredStr))
-	fmt.Printf("  %s %s\n", ui.StyleSubtle.Render("pinned:          "), ui.StyleWhiteBold.Render(pinnedStr))
+	fmt.Printf("  %s %s\n", ui.StyleSubtle.Render("Config file:       "), ui.StyleZinc.Render(config.ConfigPath()))
+	fmt.Printf("  %s %s\n", ui.StyleSubtle.Render("min_severity:      "), ui.StyleWhiteBold.Render(cfg.Security.MinSeverity))
+	fmt.Printf("  %s %s\n", ui.StyleSubtle.Render("auto_select_cve:   "), ui.StyleWhiteBold.Render(fmt.Sprintf("%v", cfg.Security.AutoSelectCVE)))
+	fmt.Printf("  %s %s\n", ui.StyleSubtle.Render("ignored_managers:  "), ui.StyleWhiteBold.Render(ignoredStr))
+	fmt.Printf("  %s %s\n", ui.StyleSubtle.Render("pinned:            "), ui.StyleWhiteBold.Render(pinnedStr))
+	fmt.Printf("\n  %s\n", ui.StyleWhiteBold.Render("[daemon]"))
+	fmt.Printf("  %s %s\n", ui.StyleSubtle.Render("interval:          "), ui.StyleWhiteBold.Render(cfg.Daemon.Interval))
+	fmt.Printf("  %s %s\n", ui.StyleSubtle.Render("port:              "), ui.StyleWhiteBold.Render(fmt.Sprintf("%d", cfg.Daemon.Port)))
+	fmt.Printf("  %s %s\n", ui.StyleSubtle.Render("notify_on_cves:    "), ui.StyleWhiteBold.Render(fmt.Sprintf("%v", cfg.Daemon.NotifyOnCVEs)))
+	fmt.Printf("  %s %s\n", ui.StyleSubtle.Render("notify_on_outdated:"), ui.StyleWhiteBold.Render(fmt.Sprintf("%v", cfg.Daemon.NotifyOnOutdated)))
 	return 0
 }
