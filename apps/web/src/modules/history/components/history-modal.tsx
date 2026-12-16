@@ -1,7 +1,7 @@
 import { useState, useEffect, type FC } from "react";
 import { X, History, RefreshCw, CheckCircle2, XCircle } from "lucide-react";
-import { fetchHistory } from "../lib/api";
-import type { HistoryEntry } from "../lib/types";
+import { fetchHistory } from "@/shared/api/api";
+import type { HistoryEntry } from "@/shared/types/types";
 
 interface HistoryModalProps {
   isOpen: boolean;

@@ -1,0 +1,11 @@
+{
+  "name": "@vanguard/desktop",
+  "private": true,
+  "scripts": {
+    "tauri": "tauri",
+    "build": "tauri build --bundles app"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.13.1"
+  }
+}

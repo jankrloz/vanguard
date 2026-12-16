@@ -4,8 +4,8 @@ node_modules/
 .task/
 *.tmp
 .DS_Store
-web/node_modules/
-web/dist/
+apps/web/node_modules/
+apps/web/dist/
+apps/desktop/node_modules/
+apps/desktop/src-tauri/target/
 .pnpm-store/
-web/.pnpm-store/
-src-tauri/target/

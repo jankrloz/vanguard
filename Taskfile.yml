@@ -13,31 +13,30 @@ tasks:
       - task: build
 
   setup:
-    desc: Install dependencies (frontend and semantic-release tooling)
+    desc: Install dependencies (frontend, desktop, and semantic-release tooling)
     cmds:
       - pnpm install
-      - cmd: cd web && pnpm install
 
   build:web:
     desc: Build Vite+ React frontend assets
     cmds:
-      - cmd: cd web && (command -v vp >/dev/null 2>&1 && vp build || pnpm run build)
+      - cmd: cd apps/web && (command -v vp >/dev/null 2>&1 && vp build || pnpm run build)
     sources:
-      - 'web/src/**/*'
-      - 'web/index.html'
-      - 'web/package.json'
-      - 'web/vite.config.ts'
+      - 'apps/web/src/**/*'
+      - 'apps/web/index.html'
+      - 'apps/web/package.json'
+      - 'apps/web/vite.config.ts'
     generates:
-      - 'web/dist/index.html'
+      - 'apps/web/dist/index.html'
 
   build:go:
     desc: Compile Go backend binary with embedded assets
     deps: [build:web]
     cmds:
-      - cmd: go build -ldflags="-s -w -X main.Version={{.VERSION}}" -o {{.BIN}} ./cmd/vanguard
+      - cmd: go build -ldflags="-s -w -X main.Version={{.VERSION}}" -o {{.BIN}} ./apps/cli
     sources:
       - '**/*.go'
-      - 'web/dist/**/*'
+      - 'apps/web/dist/**/*'
     generates:
       - '{{.BIN}}'
 
@@ -80,7 +79,7 @@ tasks:
     desc: Build macOS Vanguard.app desktop and menu bar bundle via Tauri
     deps: [build:web]
     cmds:
-      - pnpm tauri build --bundles app
+      - pnpm --filter @vanguard/desktop run build
 
   install:mac:
     desc: Install Vanguard.app to ~/Applications/Vanguard.app
@@ -88,7 +87,7 @@ tasks:
     cmds:
       - mkdir -p "{{.HOME}}/Applications"
       - rm -rf "{{.HOME}}/Applications/Vanguard.app"
-      - cp -R src-tauri/target/release/bundle/macos/Vanguard.app "{{.HOME}}/Applications/Vanguard.app"
+      - cp -R apps/desktop/src-tauri/target/release/bundle/macos/Vanguard.app "{{.HOME}}/Applications/Vanguard.app"
       - 'echo "Installed Vanguard.app to {{.HOME}}/Applications/Vanguard.app"'
 
   release:build:
@@ -96,10 +95,10 @@ tasks:
     deps: [build:web]
     cmds:
       - mkdir -p {{.DIST}}
-      - GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -ldflags="-s -w -X main.Version={{.VERSION}}" -o {{.DIST}}/vanguard_darwin_arm64 ./cmd/vanguard
-      - GOOS=darwin GOARCH=amd64 CGO_ENABLED=0 go build -ldflags="-s -w -X main.Version={{.VERSION}}" -o {{.DIST}}/vanguard_darwin_amd64 ./cmd/vanguard
-      - GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -ldflags="-s -w -X main.Version={{.VERSION}}" -o {{.DIST}}/vanguard_linux_amd64 ./cmd/vanguard
-      - GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -ldflags="-s -w -X main.Version={{.VERSION}}" -o {{.DIST}}/vanguard_linux_arm64 ./cmd/vanguard
+      - GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -ldflags="-s -w -X main.Version={{.VERSION}}" -o {{.DIST}}/vanguard_darwin_arm64 ./apps/cli
+      - GOOS=darwin GOARCH=amd64 CGO_ENABLED=0 go build -ldflags="-s -w -X main.Version={{.VERSION}}" -o {{.DIST}}/vanguard_darwin_amd64 ./apps/cli
+      - GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -ldflags="-s -w -X main.Version={{.VERSION}}" -o {{.DIST}}/vanguard_linux_amd64 ./apps/cli
+      - GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -ldflags="-s -w -X main.Version={{.VERSION}}" -o {{.DIST}}/vanguard_linux_arm64 ./apps/cli
 
   release:package:
     desc: Package release archives (.tar.gz) and generate checksums.txt
@@ -151,4 +150,4 @@ tasks:
     desc: Run in development mode (with live HMR)
     cmds:
       - echo "Starting development server..."
-      - go run ./cmd/vanguard --dev
+      - go run ./apps/cli --dev

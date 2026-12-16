@@ -4,10 +4,10 @@
   "version": "0.5.0",
   "identifier": "io.vanguard.desktop",
   "build": {
-    "beforeDevCommand": "cd web && pnpm run dev",
+    "beforeDevCommand": "pnpm --filter web run dev",
     "devUrl": "http://127.0.0.1:5173",
-    "beforeBuildCommand": "cd web && pnpm run build",
-    "frontendDist": "../web/dist"
+    "beforeBuildCommand": "pnpm --filter web run build",
+    "frontendDist": "../../web/dist"
   },
   "app": {
     "windows": [

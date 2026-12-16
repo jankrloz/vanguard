@@ -1,4 +1,10 @@
-import type { HistoryEntry, ScanResult, SystemStatus, UpgradeEvent, VanguardConfig } from "./types";
+import type {
+  HistoryEntry,
+  ScanResult,
+  SystemStatus,
+  UpgradeEvent,
+  VanguardConfig,
+} from "@/shared/types/types";
 
 const DEFAULT_DAEMON_URL = "http://127.0.0.1:9099";
 

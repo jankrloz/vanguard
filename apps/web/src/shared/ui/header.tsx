@@ -13,7 +13,7 @@ import {
   Stethoscope,
   Shield,
 } from "lucide-react";
-import type { SystemStatus } from "../lib/types";
+import type { SystemStatus } from "@/shared/types/types";
 import { BrandDelta } from "./brand-logo";
 
 interface HeaderProps {

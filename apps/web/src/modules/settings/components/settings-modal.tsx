@@ -1,6 +1,6 @@
 import { useState, useEffect, type FC, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { X, Settings, Loader2, ShieldAlert, Plus } from "lucide-react";
-import { fetchConfig, updateConfig } from "../lib/api";
+import { fetchConfig, updateConfig } from "@/shared/api/api";
 
 interface SettingsModalProps {
   isOpen: boolean;

@@ -1,10 +1,10 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
-import { Header } from "./components/header";
-import { MetricBar } from "./components/metric-bar";
-import { PackageTable } from "./components/package-table";
-import { LogDrawer } from "./components/log-drawer";
-import { HistoryModal } from "./components/history-modal";
-import { SettingsModal } from "./components/settings-modal";
+import { Header } from "@/shared/ui/header";
+import { MetricBar } from "@/modules/security/components/metric-bar";
+import { PackageTable } from "@/modules/packages/components/package-table";
+import { LogDrawer } from "@/modules/execution/components/log-drawer";
+import { HistoryModal } from "@/modules/history/components/history-modal";
+import { SettingsModal } from "@/modules/settings/components/settings-modal";
 import {
   fetchStatus,
   fetchOutdated,
@@ -16,10 +16,17 @@ import {
   togglePin,
   cancelOperation,
   subscribeToEvents,
-} from "./lib/api";
-import type { Package, ScanSummary, SystemStatus, UpgradeEvent, FilterType } from "./lib/types";
+} from "@/shared/api/api";
+import type {
+  Package,
+  ScanSummary,
+  SystemStatus,
+  UpgradeEvent,
+  FilterType,
+  OperationType,
+} from "@/shared/types/types";
 
-export type OperationType = "upgrade" | "clean" | "topgrade" | "doctor" | "audit" | null;
+export type { OperationType };
 
 export function App() {
   const [status, setStatus] = useState<SystemStatus | null>(null);

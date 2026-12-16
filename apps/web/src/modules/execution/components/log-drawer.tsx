@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FC } from "react";
 import { Terminal, ChevronDown, CheckCircle2, XCircle, Loader2, Copy, Check } from "lucide-react";
-import type { UpgradeEvent } from "../lib/types";
+import type { UpgradeEvent } from "@/shared/types/types";
 
 interface LogDrawerProps {
   isOpen: boolean;

@@ -1,6 +1,6 @@
 import type { FC } from "react";
 import { ShieldAlert, ShieldCheck, AlertTriangle, Pin, Package as PackageIcon } from "lucide-react";
-import type { ScanSummary, FilterType } from "../lib/types";
+import type { ScanSummary, FilterType } from "@/shared/types/types";
 
 interface MetricBarProps {
   summary: ScanSummary;

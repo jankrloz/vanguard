@@ -18,8 +18,7 @@ import {
   ListFilter,
   ArrowUpCircle,
 } from "lucide-react";
-import type { Package, Vulnerability, FilterType } from "../lib/types";
-import type { OperationType } from "../App";
+import type { Package, Vulnerability, FilterType, OperationType } from "@/shared/types/types";
 
 interface PackageTableProps {
   packages: Package[];

@@ -1,5 +1,6 @@
 export type ChangeType = "patch" | "minor" | "major" | "unknown";
 export type FilterType = "all" | "security" | "safe" | "major" | "pinned" | "queued";
+export type OperationType = "upgrade" | "clean" | "topgrade" | "doctor" | "audit" | null;
 
 export interface Vulnerability {
   id: string;
