@@ -43,6 +43,9 @@ func printUsage() {
 		{"sbom", "Generate CycloneDX / SPDX Software Bill of Materials (MPM sbom)"},
 		{"managers", "List all active package managers detected on the system (MPM managers)"},
 		{"history", "View persistent upgrade audit trail (~/.local/state/vanguard/history.jsonl)"},
+		{"pin", "Pin a package ID to hold it back from automatic upgrades (vg pin <pkgID>)"},
+		{"unpin", "Remove a package ID pin so it can be upgraded again (vg unpin <pkgID>)"},
+		{"config", "Inspect or update Vanguard config (--min-severity, --auto-select-cve, --ignore-manager, --unignore-manager)"},
 		{"monitor", "Run background security monitor daemon with desktop alert notifications"},
 		{"dashboard", "Launch interactive Web Control Center (default)"},
 		{"version", "Print Vanguard version and platform information"},
@@ -95,6 +98,12 @@ func main() {
 			os.Exit(runManagers(ctx, os.Args[2:]))
 		case "history":
 			os.Exit(runHistory(os.Args[2:]))
+		case "pin":
+			os.Exit(runPin(os.Args[2:], true))
+		case "unpin":
+			os.Exit(runPin(os.Args[2:], false))
+		case "config":
+			os.Exit(runConfig(os.Args[2:]))
 		case "monitor":
 			os.Exit(runMonitor(ctx, os.Args[2:]))
 		case "version", "-v", "--version":

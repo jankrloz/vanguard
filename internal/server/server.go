@@ -59,6 +59,9 @@ type Server struct {
 	lastResult *domain.ScanResult
 	resultMu   sync.RWMutex
 	scanMu     sync.Mutex
+	opMu       sync.Mutex
+	opCancel   context.CancelFunc
+	opRunning  bool
 }
 
 func New(cfg Config) *Server {
@@ -80,7 +83,9 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/api/topgrade", s.handleTopgrade)
 	s.mux.HandleFunc("/api/doctor", s.handleDoctor)
 	s.mux.HandleFunc("/api/audit", s.handleAudit)
+	s.mux.HandleFunc("/api/cancel", s.handleCancel)
 	s.mux.HandleFunc("/api/history", s.handleHistory)
+	s.mux.HandleFunc("/api/config", s.handleConfig)
 	s.mux.HandleFunc("/api/config/pin", s.handlePin)
 	s.mux.HandleFunc("/api/events", s.handleEvents)
 
@@ -250,6 +255,58 @@ func (s *Server) handleOutdated(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(res)
 }
 
+func (s *Server) beginOperation(timeout time.Duration) (context.Context, func(), bool) {
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
+
+	if s.opRunning {
+		return nil, nil, false
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	s.opCancel = cancel
+	s.opRunning = true
+
+	cleanup := func() {
+		cancel()
+		s.opMu.Lock()
+		s.opRunning = false
+		s.opCancel = nil
+		s.opMu.Unlock()
+	}
+
+	return ctx, cleanup, true
+}
+
+func (s *Server) startExecutorOp(w http.ResponseWriter, r *http.Request, timeout time.Duration, startMsg string, fn func(context.Context, executor.EventCallback) error) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	if s.cfg.Executor == nil {
+		http.Error(w, "Executor not configured", http.StatusInternalServerError)
+		return
+	}
+
+	ctx, cleanup, ok := s.beginOperation(timeout)
+	if !ok {
+		writeJSONError(w, "another operation is already in progress", http.StatusConflict)
+		return
+	}
+
+	go func() {
+		defer cleanup()
+		_ = fn(ctx, s.broadcastEvent)
+	}()
+
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]string{
+		"status":  "started",
+		"message": startMsg,
+	})
+}
+
 func (s *Server) handleUpgrade(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
@@ -261,8 +318,15 @@ func (s *Server) handleUpgrade(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	ctx, cleanup, ok := s.beginOperation(30 * time.Minute)
+	if !ok {
+		writeJSONError(w, "another operation is already in progress", http.StatusConflict)
+		return
+	}
+
 	var req domain.UpgradeRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		cleanup()
 		http.Error(w, "Invalid request body", http.StatusBadRequest)
 		return
 	}
@@ -272,6 +336,7 @@ func (s *Server) handleUpgrade(w http.ResponseWriter, r *http.Request) {
 	s.resultMu.RUnlock()
 
 	if cached == nil {
+		cleanup()
 		http.Error(w, "No scan result available. Run /api/outdated first", http.StatusBadRequest)
 		return
 	}
@@ -290,18 +355,15 @@ func (s *Server) handleUpgrade(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if len(toUpgrade) == 0 {
+		cleanup()
 		http.Error(w, "No matching packages selected", http.StatusBadRequest)
 		return
 	}
 
 	// Run in background and stream events via SSE
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
-		defer cancel()
-
-		_ = s.cfg.Executor.ExecuteUpgrades(ctx, toUpgrade, func(ev domain.UpgradeEvent) {
-			s.broadcastEvent(ev)
-		})
+		defer cleanup()
+		_ = s.cfg.Executor.ExecuteUpgrades(ctx, toUpgrade, s.broadcastEvent)
 
 		// Invalidate cache
 		s.resultMu.Lock()
@@ -318,110 +380,58 @@ func (s *Server) handleUpgrade(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleClean(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-
-	if s.cfg.Executor == nil {
-		http.Error(w, "Executor not configured", http.StatusInternalServerError)
-		return
-	}
-
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
-		defer cancel()
-
-		_ = s.cfg.Executor.ExecuteClean(ctx, nil, func(ev domain.UpgradeEvent) {
-			s.broadcastEvent(ev)
-		})
-	}()
-
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]string{
-		"status":  "started",
-		"message": "Cleanup job queued",
+	s.startExecutorOp(w, r, 10*time.Minute, "Cleanup job queued", func(ctx context.Context, cb executor.EventCallback) error {
+		return s.cfg.Executor.ExecuteClean(ctx, nil, cb)
 	})
 }
 
 func (s *Server) handleTopgrade(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-
-	if s.cfg.Executor == nil {
-		http.Error(w, "Executor not configured", http.StatusInternalServerError)
-		return
-	}
-
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
-		defer cancel()
-
-		_ = s.cfg.Executor.ExecuteTopgrade(ctx, nil, func(ev domain.UpgradeEvent) {
-			s.broadcastEvent(ev)
-		})
-	}()
-
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]string{
-		"status":  "started",
-		"message": "Topgrade system sweep queued",
+	s.startExecutorOp(w, r, 30*time.Minute, "Topgrade system sweep queued", func(ctx context.Context, cb executor.EventCallback) error {
+		return s.cfg.Executor.ExecuteTopgrade(ctx, nil, cb)
 	})
 }
 
 func (s *Server) handleDoctor(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-
-	if s.cfg.Executor == nil {
-		http.Error(w, "Executor not configured", http.StatusInternalServerError)
-		return
-	}
-
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
-		defer cancel()
-
-		_ = s.cfg.Executor.ExecuteDoctor(ctx, nil, func(ev domain.UpgradeEvent) {
-			s.broadcastEvent(ev)
-		})
-	}()
-
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]string{
-		"status":  "started",
-		"message": "Doctor health diagnostics queued",
+	s.startExecutorOp(w, r, 15*time.Minute, "Doctor health diagnostics queued", func(ctx context.Context, cb executor.EventCallback) error {
+		return s.cfg.Executor.ExecuteDoctor(ctx, nil, cb)
 	})
 }
 
 func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request) {
+	s.startExecutorOp(w, r, 15*time.Minute, "Host security posture audit queued", func(ctx context.Context, cb executor.EventCallback) error {
+		return s.cfg.Executor.ExecuteAudit(ctx, nil, cb)
+	})
+}
+
+func (s *Server) handleCancel(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 
-	if s.cfg.Executor == nil {
-		http.Error(w, "Executor not configured", http.StatusInternalServerError)
+	s.opMu.Lock()
+	running := s.opRunning
+	cancel := s.opCancel
+	s.opMu.Unlock()
+
+	if !running || cancel == nil {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]string{
+			"status":  "idle",
+			"message": "No active operation to cancel",
+		})
 		return
 	}
 
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
-		defer cancel()
-
-		_ = s.cfg.Executor.ExecuteAudit(ctx, nil, func(ev domain.UpgradeEvent) {
-			s.broadcastEvent(ev)
-		})
-	}()
+	cancel()
+	s.broadcastEvent(domain.UpgradeEvent{
+		Type:    "error",
+		Message: "Operation canceled by user",
+	})
 
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]string{
-		"status":  "started",
-		"message": "Host security posture audit queued",
+		"status": "canceling",
 	})
 }
 
@@ -441,6 +451,185 @@ func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(entries)
+}
+
+type configSecurityDTO struct {
+	MinSeverity   string `json:"min_severity"`
+	AutoSelectCVE bool   `json:"auto_select_cve"`
+}
+
+type configPackagesDTO struct {
+	Pinned          []string `json:"pinned"`
+	IgnoredManagers []string `json:"ignored_managers"`
+}
+
+type configDTO struct {
+	Security configSecurityDTO `json:"security"`
+	Packages configPackagesDTO `json:"packages"`
+}
+
+func toConfigDTO(cfg config.Config) configDTO {
+	pinned := cfg.Packages.Pinned
+	if pinned == nil {
+		pinned = []string{}
+	}
+	ignored := cfg.Packages.IgnoredManagers
+	if ignored == nil {
+		ignored = []string{}
+	}
+	return configDTO{
+		Security: configSecurityDTO{
+			MinSeverity:   cfg.Security.MinSeverity,
+			AutoSelectCVE: cfg.Security.AutoSelectCVE,
+		},
+		Packages: configPackagesDTO{
+			Pinned:          pinned,
+			IgnoredManagers: ignored,
+		},
+	}
+}
+
+func normalizeConfigSeverity(sev string) (string, bool) {
+	switch strings.ToUpper(strings.TrimSpace(sev)) {
+	case "CRITICAL":
+		return "CRITICAL", true
+	case "HIGH":
+		return "HIGH", true
+	case "MEDIUM", "MODERATE":
+		return "MEDIUM", true
+	case "LOW":
+		return "LOW", true
+	default:
+		return "", false
+	}
+}
+
+func cleanStringList(items []string) []string {
+	seen := make(map[string]struct{}, len(items))
+	out := make([]string, 0, len(items))
+	for _, item := range items {
+		trimmed := strings.TrimSpace(item)
+		if trimmed == "" {
+			continue
+		}
+		key := strings.ToLower(trimmed)
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, trimmed)
+	}
+	return out
+}
+
+func stringSlicesEqual(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		cfg, err := config.Load()
+		if err != nil {
+			writeJSONError(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(toConfigDTO(cfg))
+
+	case http.MethodPost:
+		var req struct {
+			Security *struct {
+				MinSeverity   *string `json:"min_severity"`
+				AutoSelectCVE *bool   `json:"auto_select_cve"`
+			} `json:"security"`
+			Packages *struct {
+				IgnoredManagers *[]string `json:"ignored_managers"`
+			} `json:"packages"`
+			MinSeverity     *string   `json:"min_severity"`
+			AutoSelectCVE   *bool     `json:"auto_select_cve"`
+			IgnoredManagers *[]string `json:"ignored_managers"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSONError(w, "invalid request body", http.StatusBadRequest)
+			return
+		}
+
+		cfg, err := config.Load()
+		if err != nil {
+			writeJSONError(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+
+		changed := false
+
+		var minSevPtr *string
+		if req.Security != nil && req.Security.MinSeverity != nil {
+			minSevPtr = req.Security.MinSeverity
+		} else if req.MinSeverity != nil {
+			minSevPtr = req.MinSeverity
+		}
+		if minSevPtr != nil {
+			sev, ok := normalizeConfigSeverity(*minSevPtr)
+			if !ok {
+				writeJSONError(w, fmt.Sprintf("invalid min_severity %q", *minSevPtr), http.StatusBadRequest)
+				return
+			}
+			if cfg.Security.MinSeverity != sev {
+				cfg.Security.MinSeverity = sev
+				changed = true
+			}
+		}
+
+		var autoSelectPtr *bool
+		if req.Security != nil && req.Security.AutoSelectCVE != nil {
+			autoSelectPtr = req.Security.AutoSelectCVE
+		} else if req.AutoSelectCVE != nil {
+			autoSelectPtr = req.AutoSelectCVE
+		}
+		if autoSelectPtr != nil && cfg.Security.AutoSelectCVE != *autoSelectPtr {
+			cfg.Security.AutoSelectCVE = *autoSelectPtr
+			changed = true
+		}
+
+		var ignoredPtr *[]string
+		if req.Packages != nil && req.Packages.IgnoredManagers != nil {
+			ignoredPtr = req.Packages.IgnoredManagers
+		} else if req.IgnoredManagers != nil {
+			ignoredPtr = req.IgnoredManagers
+		}
+		if ignoredPtr != nil {
+			cleaned := cleanStringList(*ignoredPtr)
+			if !stringSlicesEqual(cfg.Packages.IgnoredManagers, cleaned) {
+				cfg.Packages.IgnoredManagers = cleaned
+				changed = true
+			}
+		}
+
+		if changed {
+			if err := config.Save(cfg); err != nil {
+				writeJSONError(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			s.resultMu.Lock()
+			s.lastResult = nil
+			s.resultMu.Unlock()
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(toConfigDTO(cfg))
+
+	default:
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+	}
 }
 
 func (s *Server) handlePin(w http.ResponseWriter, r *http.Request) {

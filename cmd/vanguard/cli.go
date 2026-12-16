@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"os"
@@ -115,17 +116,95 @@ func formatPackageRow(p domain.Package, mgrWidth, nameWidth, verWidth int) strin
 	return sb.String()
 }
 
+func normalizeSeverity(sev string) string {
+	switch strings.ToUpper(strings.TrimSpace(sev)) {
+	case "CRITICAL":
+		return "CRITICAL"
+	case "HIGH":
+		return "HIGH"
+	case "MEDIUM", "MODERATE":
+		return "MEDIUM"
+	case "LOW":
+		return "LOW"
+	default:
+		return ""
+	}
+}
+
+func severityLevel(sev string) int {
+	switch normalizeSeverity(sev) {
+	case "CRITICAL":
+		return 4
+	case "HIGH":
+		return 3
+	case "MEDIUM":
+		return 2
+	case "LOW":
+		return 1
+	default:
+		return 0
+	}
+}
+
+func hasVulnerabilityAtLeast(res *domain.ScanResult, minSev string) bool {
+	if res == nil {
+		return false
+	}
+	threshold := severityLevel(minSev)
+	if threshold == 0 {
+		threshold = severityLevel("HIGH")
+	}
+	for _, p := range res.Packages {
+		if !p.HasVulnerability {
+			continue
+		}
+		if severityLevel(p.MaxSeverity) >= threshold {
+			return true
+		}
+		for _, v := range p.Vulnerabilities {
+			if severityLevel(v.Severity) >= threshold {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func runCheck(ctx context.Context, args []string) int {
 	fs := flag.NewFlagSet("check", flag.ExitOnError)
 	secOnly := fs.Bool("security-only", false, "Display only packages with known CVEs")
 	mgrFilter := fs.String("manager", "", "Filter display to a specific package manager")
 	limit := fs.Int("limit", 0, "Limit number of packages to print (0 for all)")
+	jsonOut := fs.Bool("json", false, "Output scan results as JSON")
 	_ = fs.Parse(args)
+
+	minSev := "HIGH"
+	if cfg, err := config.Load(); err == nil && normalizeSeverity(cfg.Security.MinSeverity) != "" {
+		minSev = cfg.Security.MinSeverity
+	}
+
+	s := scanner.New()
+	if *jsonOut {
+		res, err := s.Scan(ctx)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Scan failed: %v\n", err)
+			return 1
+		}
+		data, err := json.MarshalIndent(res, "", "  ")
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "JSON encoding failed: %v\n", err)
+			return 1
+		}
+		fmt.Println(string(data))
+		if hasVulnerabilityAtLeast(res, minSev) {
+			return 1
+		}
+		return 0
+	}
 
 	fmt.Print(ui.Banner(Version, runtime.GOOS+"/"+runtime.GOARCH))
 
 	stopSpinner := ui.StartSpinner("Scanning packages across system registries & querying OSV.dev advisories")
-	s := scanner.New()
 	res, err := s.Scan(ctx)
 	if err != nil {
 		stopSpinner("")
@@ -199,7 +278,7 @@ func runCheck(ctx context.Context, args []string) int {
 	divider := ui.StyleSubtle.Render(strings.Repeat("─", 76))
 	fmt.Printf("\n  %s\n  %s\n\n", divider, summaryText)
 
-	if res.Summary.SecurityFixCount > 0 {
+	if hasVulnerabilityAtLeast(res, minSev) {
 		return 1
 	}
 	return 0
@@ -340,6 +419,15 @@ func runApply(ctx context.Context, args []string) int {
 			} else {
 				fmt.Printf("      %s %s\n", ui.StyleSubtle.Render("│"), ui.StyleZinc.Render(ev.Message))
 			}
+		case "package_result":
+			if ev.Status != "ok" {
+				msg := strings.TrimSpace(ev.Message)
+				if msg != "" {
+					fmt.Printf("      %s %s: %s\n", ui.StyleRoseBold.Render("✗"), ui.StyleWhiteBold.Render(ev.Package), ui.StyleRoseText.Render(msg))
+				} else {
+					fmt.Printf("      %s %s failed\n", ui.StyleRoseBold.Render("✗"), ui.StyleWhiteBold.Render(ev.Package))
+				}
+			}
 		case "package_done":
 			batch := pkgCountByMgr[ev.Package]
 			if batch <= 0 {
@@ -430,6 +518,9 @@ func runHistory(args []string) int {
 			styledVer,
 			statusBadge,
 		)
+		if e.Status != "ok" && strings.TrimSpace(e.Message) != "" {
+			fmt.Printf("      %s %s\n", ui.StyleSubtle.Render("└─"), ui.StyleRoseText.Render(strings.TrimSpace(e.Message)))
+		}
 	}
 
 	fmt.Printf("\n  %s\n\n", ui.StyleSubtle.Render(fmt.Sprintf("Showing %d most recent records from %s", len(entries), history.LogPath())))
@@ -707,5 +798,142 @@ func runManagers(ctx context.Context, args []string) int {
 	if err != nil {
 		return 1
 	}
+	return 0
+}
+
+func runPin(args []string, wantPin bool) int {
+	verb := "pin"
+	if !wantPin {
+		verb = "unpin"
+	}
+	if len(args) == 0 || strings.TrimSpace(args[0]) == "" || strings.HasPrefix(args[0], "-") {
+		fmt.Fprintf(os.Stderr, "Usage: vg %s <pkgID>\n", verb)
+		return 1
+	}
+	pkgID := strings.TrimSpace(args[0])
+
+	cfg, err := config.Load()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "  %s\n", ui.StyleRoseBold.Render(fmt.Sprintf("✗ Failed to load config: %v", err)))
+		return 1
+	}
+
+	alreadyPinned := false
+	for _, p := range cfg.Packages.Pinned {
+		if p == pkgID {
+			alreadyPinned = true
+			break
+		}
+	}
+
+	if wantPin {
+		if alreadyPinned {
+			fmt.Printf("  %s %s is already pinned\n", ui.StyleAmberBold.Render("ℹ"), ui.StyleWhiteBold.Render(pkgID))
+			return 0
+		}
+		if _, err := cfg.TogglePin(pkgID); err != nil {
+			fmt.Fprintf(os.Stderr, "  %s\n", ui.StyleRoseBold.Render(fmt.Sprintf("✗ Failed to pin %s: %v", pkgID, err)))
+			return 1
+		}
+		fmt.Printf("  %s Pinned %s\n", ui.StyleEmeraldBold.Render("✓"), ui.StyleWhiteBold.Render(pkgID))
+		return 0
+	}
+
+	if !alreadyPinned {
+		fmt.Printf("  %s %s is not pinned\n", ui.StyleZinc.Render("ℹ"), ui.StyleWhiteBold.Render(pkgID))
+		return 0
+	}
+	if _, err := cfg.TogglePin(pkgID); err != nil {
+		fmt.Fprintf(os.Stderr, "  %s\n", ui.StyleRoseBold.Render(fmt.Sprintf("✗ Failed to unpin %s: %v", pkgID, err)))
+		return 1
+	}
+	fmt.Printf("  %s Unpinned %s\n", ui.StyleEmeraldBold.Render("✓"), ui.StyleWhiteBold.Render(pkgID))
+	return 0
+}
+
+func runConfig(args []string) int {
+	fs := flag.NewFlagSet("config", flag.ExitOnError)
+	minSev := fs.String("min-severity", "", "Minimum severity threshold for exit 1 and alerts (CRITICAL, HIGH, MEDIUM, LOW)")
+	autoSelectCVE := fs.Bool("auto-select-cve", true, "Automatically select packages with known CVEs")
+	ignoreMgr := fs.String("ignore-manager", "", "Add a package manager to ignored_managers")
+	unignoreMgr := fs.String("unignore-manager", "", "Remove a package manager from ignored_managers")
+	_ = fs.Parse(args)
+
+	setFlags := make(map[string]bool)
+	fs.Visit(func(f *flag.Flag) {
+		setFlags[f.Name] = true
+	})
+
+	cfg, err := config.Load()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "  %s\n", ui.StyleRoseBold.Render(fmt.Sprintf("✗ Failed to load config: %v", err)))
+		return 1
+	}
+
+	if len(setFlags) > 0 {
+		if setFlags["min-severity"] {
+			sev := normalizeSeverity(*minSev)
+			if sev == "" {
+				fmt.Fprintf(os.Stderr, "  %s\n", ui.StyleRoseBold.Render(fmt.Sprintf("✗ Invalid --min-severity %q (expected CRITICAL, HIGH, MEDIUM, or LOW)", *minSev)))
+				return 1
+			}
+			cfg.Security.MinSeverity = sev
+		}
+		if setFlags["auto-select-cve"] {
+			cfg.Security.AutoSelectCVE = *autoSelectCVE
+		}
+		if setFlags["ignore-manager"] {
+			mgr := strings.TrimSpace(*ignoreMgr)
+			if mgr == "" {
+				fmt.Fprintf(os.Stderr, "  %s\n", ui.StyleRoseBold.Render("✗ --ignore-manager requires a non-empty manager name"))
+				return 1
+			}
+			exists := false
+			for _, m := range cfg.Packages.IgnoredManagers {
+				if strings.EqualFold(m, mgr) {
+					exists = true
+					break
+				}
+			}
+			if !exists {
+				cfg.Packages.IgnoredManagers = append(cfg.Packages.IgnoredManagers, mgr)
+			}
+		}
+		if setFlags["unignore-manager"] {
+			mgr := strings.TrimSpace(*unignoreMgr)
+			if mgr == "" {
+				fmt.Fprintf(os.Stderr, "  %s\n", ui.StyleRoseBold.Render("✗ --unignore-manager requires a non-empty manager name"))
+				return 1
+			}
+			var filtered []string
+			for _, m := range cfg.Packages.IgnoredManagers {
+				if !strings.EqualFold(m, mgr) {
+					filtered = append(filtered, m)
+				}
+			}
+			cfg.Packages.IgnoredManagers = filtered
+		}
+
+		if err := config.Save(cfg); err != nil {
+			fmt.Fprintf(os.Stderr, "  %s\n", ui.StyleRoseBold.Render(fmt.Sprintf("✗ Failed to save config: %v", err)))
+			return 1
+		}
+		fmt.Printf("  %s Configuration saved\n\n", ui.StyleEmeraldBold.Render("✓"))
+	}
+
+	ignoredStr := "(none)"
+	if len(cfg.Packages.IgnoredManagers) > 0 {
+		ignoredStr = strings.Join(cfg.Packages.IgnoredManagers, ", ")
+	}
+	pinnedStr := "(none)"
+	if len(cfg.Packages.Pinned) > 0 {
+		pinnedStr = strings.Join(cfg.Packages.Pinned, ", ")
+	}
+
+	fmt.Printf("  %s %s\n", ui.StyleSubtle.Render("Config file:     "), ui.StyleZinc.Render(config.ConfigPath()))
+	fmt.Printf("  %s %s\n", ui.StyleSubtle.Render("min_severity:    "), ui.StyleWhiteBold.Render(cfg.Security.MinSeverity))
+	fmt.Printf("  %s %s\n", ui.StyleSubtle.Render("auto_select_cve: "), ui.StyleWhiteBold.Render(fmt.Sprintf("%v", cfg.Security.AutoSelectCVE)))
+	fmt.Printf("  %s %s\n", ui.StyleSubtle.Render("ignored_managers:"), ui.StyleWhiteBold.Render(ignoredStr))
+	fmt.Printf("  %s %s\n", ui.StyleSubtle.Render("pinned:          "), ui.StyleWhiteBold.Render(pinnedStr))
 	return 0
 }
