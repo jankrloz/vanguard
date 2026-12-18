@@ -1,3 +1,10 @@
+## [0.6.1](https://github.com/jankrloz/vanguard/compare/v0.6.0...v0.6.1) (2026-12-18)
+
+### Bug Fixes
+
+* **cli:** preserve stable symlink path in launchd plist ([91d5e9e](https://github.com/jankrloz/vanguard/commit/91d5e9e1451ede2033f8a2c42802bf32c2c5ab45))
+* **desktop,cli,ci:** resolve dynamic daemon port, clean warnings, and sync docs ([2d88f1b](https://github.com/jankrloz/vanguard/commit/2d88f1b7b4c3698b66ec28272cf8952ae092af66))
+
 ## [0.6.0](https://github.com/jankrloz/vanguard/compare/v0.5.0...v0.6.0) (2026-12-16)
 
 ### Features
