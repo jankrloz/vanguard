@@ -8,7 +8,7 @@ use std::time::Duration;
 use tauri::image::Image;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
-use tauri::{AppHandle, Manager, RunEvent, WindowEvent, Wry};
+use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent, Wry};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt as AutostartManagerExt};
 use tauri_plugin_notification::NotificationExt;
 use tokio::sync::Notify;
@@ -19,7 +19,6 @@ use crate::models::{
     Package, ScanResult, ScanSummary, SystemStatus, UpgradeRequest,
 };
 
-const DAEMON_URL: &str = "http://127.0.0.1:9099";
 const TRAY_ID: &str = "vanguard-tray";
 
 const MENU_OPEN_DASHBOARD: &str = "open_dashboard";
@@ -37,6 +36,7 @@ struct TrayHandles {
 }
 
 struct AppController {
+    daemon_url: String,
     client: reqwest::Client,
     status_client: reqwest::Client,
     wake_notify: Arc<Notify>,
@@ -44,6 +44,11 @@ struct AppController {
     daemon_child_pid: Arc<Mutex<Option<u32>>>,
     cached_packages: Arc<Mutex<Vec<Package>>>,
     daemon_online: Arc<Mutex<bool>>,
+}
+
+#[tauri::command]
+fn get_daemon_url(state: tauri::State<'_, AppController>) -> String {
+    state.daemon_url.clone()
 }
 
 impl AppController {
@@ -135,9 +140,10 @@ fn handle_menu_event(app: &AppHandle, id: &str) {
                     let _ = handles.status_item.set_text("Scanning packages…");
                 }
                 let ctrl = app_handle.state::<AppController>();
+                let daemon_url = ctrl.daemon_url.clone();
                 let _ = ctrl
                     .client
-                    .get(format!("{DAEMON_URL}/api/outdated?refresh=true"))
+                    .get(format!("{daemon_url}/api/outdated?refresh=true"))
                     .timeout(Duration::from_secs(180))
                     .send()
                     .await;
@@ -148,6 +154,7 @@ fn handle_menu_event(app: &AppHandle, id: &str) {
             let app_handle = app.clone();
             tauri::async_runtime::spawn(async move {
                 let ctrl = app_handle.state::<AppController>();
+                let daemon_url = ctrl.daemon_url.clone();
                 let mut pkgs = ctrl
                     .cached_packages
                     .lock()
@@ -157,7 +164,7 @@ fn handle_menu_event(app: &AppHandle, id: &str) {
                 if pkgs.is_empty() {
                     if let Ok(resp) = ctrl
                         .client
-                        .get(format!("{DAEMON_URL}/api/outdated?cached=true"))
+                        .get(format!("{daemon_url}/api/outdated?cached=true"))
                         .send()
                         .await
                     {
@@ -183,7 +190,7 @@ fn handle_menu_event(app: &AppHandle, id: &str) {
                 };
                 match ctrl
                     .client
-                    .post(format!("{DAEMON_URL}/api/upgrade"))
+                    .post(format!("{daemon_url}/api/upgrade"))
                     .json(&req)
                     .send()
                     .await
@@ -270,9 +277,9 @@ fn handle_menu_event(app: &AppHandle, id: &str) {
     }
 }
 
-async fn probe_status(client: &reqwest::Client) -> Option<SystemStatus> {
+async fn probe_status(client: &reqwest::Client, daemon_url: &str) -> Option<SystemStatus> {
     let resp = client
-        .get(format!("{DAEMON_URL}/api/status"))
+        .get(format!("{daemon_url}/api/status"))
         .send()
         .await
         .ok()?;
@@ -282,9 +289,9 @@ async fn probe_status(client: &reqwest::Client) -> Option<SystemStatus> {
     resp.json::<SystemStatus>().await.ok()
 }
 
-async fn fetch_cached_outdated(client: &reqwest::Client) -> Option<ScanResult> {
+async fn fetch_cached_outdated(client: &reqwest::Client, daemon_url: &str) -> Option<ScanResult> {
     let resp = client
-        .get(format!("{DAEMON_URL}/api/outdated?cached=true"))
+        .get(format!("{daemon_url}/api/outdated?cached=true"))
         .timeout(Duration::from_secs(5))
         .send()
         .await
@@ -338,6 +345,7 @@ fn update_tray_ui(
 
 async fn run_daemon_poller(app: AppHandle) {
     let ctrl = app.state::<AppController>();
+    let daemon_url = ctrl.daemon_url.clone();
     let status_client = ctrl.status_client.clone();
     let client = ctrl.client.clone();
     let wake_notify = Arc::clone(&ctrl.wake_notify);
@@ -347,12 +355,12 @@ async fn run_daemon_poller(app: AppHandle) {
     let daemon_online = Arc::clone(&ctrl.daemon_online);
 
     // Bootstrap daemon on startup if unreachable.
-    if probe_status(&status_client).await.is_none() {
+    if probe_status(&status_client, &daemon_url).await.is_none() {
         let child_pid = Arc::clone(&daemon_child_pid);
         let _ = tokio::task::spawn_blocking(move || daemon::start_daemon(&child_pid)).await;
         for _ in 0..8 {
             tokio::time::sleep(Duration::from_millis(500)).await;
-            if probe_status(&status_client).await.is_some() {
+            if probe_status(&status_client, &daemon_url).await.is_some() {
                 break;
             }
         }
@@ -363,7 +371,7 @@ async fn run_daemon_poller(app: AppHandle) {
     let mut seeded = false;
 
     loop {
-        let status_opt = probe_status(&status_client).await;
+        let status_opt = probe_status(&status_client, &daemon_url).await;
         let online = status_opt.is_some();
 
         if let Ok(mut guard) = daemon_online.lock() {
@@ -376,7 +384,7 @@ async fn run_daemon_poller(app: AppHandle) {
                 .and_then(|s| s.has_cached_scan)
                 .unwrap_or(true);
 
-            let scan_opt = fetch_cached_outdated(&client).await;
+            let scan_opt = fetch_cached_outdated(&client, &daemon_url).await;
             match scan_opt {
                 Some(scan) => {
                     let has_scan = status_has_scan || !scan.packages.is_empty();
@@ -447,7 +455,9 @@ pub fn run() {
         .build()
         .unwrap_or_else(|_| reqwest::Client::new());
 
+    let daemon_url = daemon::resolve_daemon_url();
     let controller = AppController {
+        daemon_url: daemon_url.clone(),
         client,
         status_client,
         wake_notify: Arc::new(Notify::new()),
@@ -464,6 +474,7 @@ pub fn run() {
             None,
         ))
         .manage(controller)
+        .invoke_handler(tauri::generate_handler![get_daemon_url])
         .on_window_event(|window, event| {
             if window.label() == "main" {
                 if let WindowEvent::CloseRequested { api, .. } = event {
@@ -472,7 +483,20 @@ pub fn run() {
                 }
             }
         })
-        .setup(|app| {
+        .setup(move |app| {
+            let init_script = format!(
+                "window.__VANGUARD_DAEMON_URL__ = {};",
+                serde_json::to_string(&daemon_url)
+                    .unwrap_or_else(|_| "\"http://127.0.0.1:9099\"".to_string())
+            );
+            WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+                .title("Vanguard")
+                .inner_size(1180.0, 780.0)
+                .min_inner_size(900.0, 600.0)
+                .visible(false)
+                .initialization_script(&init_script)
+                .build()?;
+
             let handles = build_tray(app.handle())?;
             app.manage(handles);
 

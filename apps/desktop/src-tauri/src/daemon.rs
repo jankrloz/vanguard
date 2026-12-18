@@ -136,6 +136,67 @@ fn send_sigterm(pid: u32) {
         .status();
 }
 
+const DEFAULT_DAEMON_PORT: u16 = 9099;
+
+pub fn resolve_daemon_url() -> String {
+    let port = resolve_daemon_port(
+        env::var("VANGUARD_DAEMON_PORT").ok().as_deref(),
+        read_config_toml().as_deref(),
+    );
+    format!("http://127.0.0.1:{port}")
+}
+
+fn read_config_toml() -> Option<String> {
+    let config_dir = env::var_os("VANGUARD_CONFIG_DIR")
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| env::var_os("HOME").map(|h| PathBuf::from(h).join(".config/vanguard")))?;
+    fs::read_to_string(config_dir.join("config.toml")).ok()
+}
+
+fn resolve_daemon_port(env_port: Option<&str>, config_toml: Option<&str>) -> u16 {
+    if let Some(raw) = env_port {
+        if let Ok(p) = raw.trim().parse::<u16>() {
+            if p > 0 {
+                return p;
+            }
+        }
+    }
+    if let Some(toml_str) = config_toml {
+        if let Some(p) = parse_daemon_port_from_toml(toml_str) {
+            return p;
+        }
+    }
+    DEFAULT_DAEMON_PORT
+}
+
+fn parse_daemon_port_from_toml(toml_str: &str) -> Option<u16> {
+    let mut in_daemon = false;
+    for raw_line in toml_str.lines() {
+        let line = raw_line.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line.starts_with('[') && line.ends_with(']') {
+            in_daemon = line[1..line.len() - 1].trim() == "daemon";
+            continue;
+        }
+        if in_daemon {
+            if let Some((key, val)) = line.split_once('=') {
+                if key.trim() == "port" {
+                    let cleaned = val.trim().trim_matches('"').trim_matches('\'');
+                    if let Ok(p) = cleaned.parse::<u16>() {
+                        if p > 0 {
+                            return Some(p);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
 fn read_daemon_state_pid() -> Option<u32> {
     let state_dir = env::var_os("VANGUARD_STATE_DIR")
         .map(PathBuf::from)
@@ -156,6 +217,26 @@ mod tests {
     #[test]
     fn find_binary_does_not_panic() {
         let _ = find_vanguard_binary();
+    }
+
+    #[test]
+    fn resolve_daemon_port_precedence() {
+        let cfg = r#"
+[security]
+  min_severity = "HIGH"
+
+[daemon]
+  interval = "30m"
+  port = 9123 # custom port
+"#;
+        assert_eq!(resolve_daemon_port(Some("9555"), Some(cfg)), 9555);
+        assert_eq!(resolve_daemon_port(Some("invalid"), Some(cfg)), 9123);
+        assert_eq!(resolve_daemon_port(None, Some(cfg)), 9123);
+        assert_eq!(
+            resolve_daemon_port(None, Some("[security]\nport = 8888\n")),
+            DEFAULT_DAEMON_PORT
+        );
+        assert_eq!(resolve_daemon_port(None, None), DEFAULT_DAEMON_PORT);
     }
 
     #[cfg(unix)]

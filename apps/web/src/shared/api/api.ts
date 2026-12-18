@@ -8,8 +8,16 @@ import type {
 
 const DEFAULT_DAEMON_URL = "http://127.0.0.1:9099";
 
+interface VanguardWindow extends Window {
+  __VANGUARD_DAEMON_URL__?: string;
+}
+
 function getBaseUrl(): string {
   if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
+    const injected = (window as VanguardWindow).__VANGUARD_DAEMON_URL__;
+    if (injected && injected.trim() !== "") {
+      return injected.replace(/\/+$/, "");
+    }
     return DEFAULT_DAEMON_URL;
   }
   return "";

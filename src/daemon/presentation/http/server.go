@@ -205,7 +205,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 
 	version := s.cfg.Version
 	if version == "" {
-		version = "0.5.0"
+		version = "0.6.1"
 	}
 
 	s.resultMu.RLock()

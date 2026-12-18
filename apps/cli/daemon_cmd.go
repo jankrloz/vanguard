@@ -183,6 +183,24 @@ func runDaemonRun(ctx context.Context, args []string) int {
 	return 0
 }
 
+func invokedBinaryCandidate(argv0 string) string {
+	argv0 = strings.TrimSpace(argv0)
+	if argv0 == "" {
+		return ""
+	}
+	if filepath.IsAbs(argv0) || strings.ContainsRune(argv0, filepath.Separator) {
+		abs, err := filepath.Abs(argv0)
+		if err != nil {
+			return filepath.Clean(argv0)
+		}
+		return filepath.Clean(abs)
+	}
+	if p, err := exec.LookPath(argv0); err == nil {
+		return filepath.Clean(p)
+	}
+	return ""
+}
+
 func preferStableBinaryPath(resolved string, candidates []string) string {
 	resolvedClean := filepath.Clean(resolved)
 	for _, c := range candidates {
@@ -212,6 +230,11 @@ func resolveDaemonBinary() (string, error) {
 			(tmpDir != "" && (strings.HasPrefix(exe, tmpDir) || strings.HasPrefix(exe, "/private"+tmpDir)))
 		if !isGoRun {
 			var candidates []string
+			if len(os.Args) > 0 {
+				if invoked := invokedBinaryCandidate(os.Args[0]); invoked != "" {
+					candidates = append(candidates, invoked)
+				}
+			}
 			if p, lErr := exec.LookPath("vanguard"); lErr == nil {
 				candidates = append(candidates, p)
 			}

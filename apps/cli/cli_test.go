@@ -531,4 +531,23 @@ func TestPreferStableBinaryPath(t *testing.T) {
 	if gotFallback != resolvedCellar {
 		t.Fatalf("preferStableBinaryPath fallback = %q, want %q", gotFallback, resolvedCellar)
 	}
+
+	customLink := filepath.Join(root, "custom", "vg-custom")
+	if err := os.MkdirAll(filepath.Dir(customLink), 0755); err != nil {
+		t.Fatalf("mkdir custom: %v", err)
+	}
+	if err := os.Symlink(cellarBin, customLink); err != nil {
+		t.Fatalf("symlink custom: %v", err)
+	}
+	cand := invokedBinaryCandidate(customLink)
+	if cand != filepath.Clean(customLink) {
+		t.Fatalf("invokedBinaryCandidate = %q, want %q", cand, filepath.Clean(customLink))
+	}
+	gotArbitrary := preferStableBinaryPath(resolvedCellar, []string{cand})
+	if gotArbitrary != filepath.Clean(customLink) {
+		t.Fatalf("preferStableBinaryPath arbitrary symlink = %q, want %q", gotArbitrary, filepath.Clean(customLink))
+	}
+	if gotEmpty := invokedBinaryCandidate(""); gotEmpty != "" {
+		t.Fatalf("invokedBinaryCandidate(\"\") = %q, want empty", gotEmpty)
+	}
 }
