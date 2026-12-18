@@ -183,6 +183,24 @@ func runDaemonRun(ctx context.Context, args []string) int {
 	return 0
 }
 
+func preferStableBinaryPath(resolved string, candidates []string) string {
+	resolvedClean := filepath.Clean(resolved)
+	for _, c := range candidates {
+		c = strings.TrimSpace(c)
+		if c == "" {
+			continue
+		}
+		target, err := filepath.EvalSymlinks(c)
+		if err != nil {
+			continue
+		}
+		if filepath.Clean(target) == resolvedClean {
+			return filepath.Clean(c)
+		}
+	}
+	return resolved
+}
+
 func resolveDaemonBinary() (string, error) {
 	exe, err := os.Executable()
 	if err == nil {
@@ -193,7 +211,15 @@ func resolveDaemonBinary() (string, error) {
 		isGoRun := strings.Contains(exe, "go-build") ||
 			(tmpDir != "" && (strings.HasPrefix(exe, tmpDir) || strings.HasPrefix(exe, "/private"+tmpDir)))
 		if !isGoRun {
-			return exe, nil
+			var candidates []string
+			if p, lErr := exec.LookPath("vanguard"); lErr == nil {
+				candidates = append(candidates, p)
+			}
+			candidates = append(candidates, "/opt/homebrew/bin/vanguard", "/usr/local/bin/vanguard")
+			if home, hErr := os.UserHomeDir(); hErr == nil && home != "" {
+				candidates = append(candidates, filepath.Join(home, ".local", "bin", "vanguard"))
+			}
+			return preferStableBinaryPath(exe, candidates), nil
 		}
 	}
 

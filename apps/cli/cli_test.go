@@ -483,3 +483,52 @@ func TestRunDaemonLogs(t *testing.T) {
 		t.Fatalf("expected stderr lines in output:\n%s", out)
 	}
 }
+
+func TestPreferStableBinaryPath(t *testing.T) {
+	root := t.TempDir()
+	cellarBin := filepath.Join(root, "Cellar", "vanguard", "0.6.0", "bin", "vanguard")
+	otherBin := filepath.Join(root, "other", "vanguard")
+	binDir := filepath.Join(root, "bin")
+	stableLink := filepath.Join(binDir, "vanguard")
+	otherLink := filepath.Join(binDir, "vanguard-other")
+
+	for _, p := range []string{cellarBin, otherBin} {
+		if err := os.MkdirAll(filepath.Dir(p), 0755); err != nil {
+			t.Fatalf("mkdir %s: %v", p, err)
+		}
+		if err := os.WriteFile(p, []byte("#!/bin/sh\n"), 0755); err != nil {
+			t.Fatalf("write %s: %v", p, err)
+		}
+	}
+	if err := os.MkdirAll(binDir, 0755); err != nil {
+		t.Fatalf("mkdir bin: %v", err)
+	}
+	if err := os.Symlink(cellarBin, stableLink); err != nil {
+		t.Fatalf("symlink stable: %v", err)
+	}
+	if err := os.Symlink(otherBin, otherLink); err != nil {
+		t.Fatalf("symlink other: %v", err)
+	}
+
+	resolvedCellar, err := filepath.EvalSymlinks(cellarBin)
+	if err != nil {
+		t.Fatalf("eval symlinks: %v", err)
+	}
+
+	got := preferStableBinaryPath(resolvedCellar, []string{
+		filepath.Join(binDir, "missing"),
+		otherLink,
+		stableLink,
+	})
+	if got != filepath.Clean(stableLink) {
+		t.Fatalf("preferStableBinaryPath matched = %q, want %q", got, filepath.Clean(stableLink))
+	}
+
+	gotFallback := preferStableBinaryPath(resolvedCellar, []string{
+		filepath.Join(binDir, "missing"),
+		otherLink,
+	})
+	if gotFallback != resolvedCellar {
+		t.Fatalf("preferStableBinaryPath fallback = %q, want %q", gotFallback, resolvedCellar)
+	}
+}
