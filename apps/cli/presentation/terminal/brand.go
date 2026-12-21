@@ -94,6 +94,12 @@ var (
 				Padding(0, 1).
 				Bold(true)
 
+	StyleManualBadge = lipgloss.NewStyle().
+				Foreground(ColorZinc).
+				Background(ColorDark).
+				Padding(0, 1).
+				Bold(true)
+
 	StyleBox = lipgloss.NewStyle().
 			Border(lipgloss.RoundedBorder()).
 			BorderForeground(ColorDark).
@@ -233,6 +239,11 @@ func BadgeMajor() string {
 // BadgePinned formats a pinned tag.
 func BadgePinned() string {
 	return StylePinnedBadge.Render("PINNED")
+}
+
+// BadgeManual formats an unverified / manual maintenance update tag.
+func BadgeManual() string {
+	return StyleManualBadge.Render("• MANUAL")
 }
 
 // Box formats a multi-line message in a clean Lip Gloss v2 card.

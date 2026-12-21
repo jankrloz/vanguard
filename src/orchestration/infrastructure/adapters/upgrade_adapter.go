@@ -28,7 +28,9 @@ func buildMPMCommand(ctx context.Context, mgr string, names []string) *exec.Cmd 
 		args = append(args, "--"+mgr)
 		if requiresPrivilegeEscalation(mgr) {
 			args = append(args, "--sudo")
-			_ = privilege.EnsureSudo()
+			if !privilege.IsNonInteractive() {
+				_ = privilege.EnsureSudo()
+			}
 		}
 	}
 	args = append(args, "upgrade")
@@ -122,7 +124,9 @@ func buildNativeFallbackCommands(ctx context.Context, mgr string, names []string
 		return []*exec.Cmd{withCleanEnv(exec.CommandContext(ctx, "rustup", "update"))}
 	case "gem":
 		if requiresPrivilegeEscalation("gem") {
-			_ = privilege.EnsureSudo()
+			if !privilege.IsNonInteractive() {
+				_ = privilege.EnsureSudo()
+			}
 			return []*exec.Cmd{withCleanEnv(exec.CommandContext(ctx, "sudo", append([]string{"gem", "update"}, names...)...))}
 		}
 		return []*exec.Cmd{withCleanEnv(exec.CommandContext(ctx, "gem", append([]string{"update"}, names...)...))}
@@ -131,19 +135,29 @@ func buildNativeFallbackCommands(ctx context.Context, mgr string, names []string
 	case "composer":
 		return []*exec.Cmd{withCleanEnv(exec.CommandContext(ctx, "composer", append([]string{"global", "update"}, names...)...))}
 	case "apt", "aptitude":
-		_ = privilege.EnsureSudo()
+		if !privilege.IsNonInteractive() {
+			_ = privilege.EnsureSudo()
+		}
 		return []*exec.Cmd{withCleanEnv(exec.CommandContext(ctx, "sudo", append([]string{"apt-get", "install", "--only-upgrade", "-y"}, names...)...))}
 	case "dnf", "dnf5":
-		_ = privilege.EnsureSudo()
+		if !privilege.IsNonInteractive() {
+			_ = privilege.EnsureSudo()
+		}
 		return []*exec.Cmd{withCleanEnv(exec.CommandContext(ctx, "sudo", append([]string{"dnf", "upgrade", "-y"}, names...)...))}
 	case "apk":
-		_ = privilege.EnsureSudo()
+		if !privilege.IsNonInteractive() {
+			_ = privilege.EnsureSudo()
+		}
 		return []*exec.Cmd{withCleanEnv(exec.CommandContext(ctx, "sudo", append([]string{"apk", "upgrade"}, names...)...))}
 	case "pacman":
-		_ = privilege.EnsureSudo()
+		if !privilege.IsNonInteractive() {
+			_ = privilege.EnsureSudo()
+		}
 		return []*exec.Cmd{withCleanEnv(exec.CommandContext(ctx, "sudo", append([]string{"pacman", "-S", "--noconfirm"}, names...)...))}
 	case "zypper":
-		_ = privilege.EnsureSudo()
+		if !privilege.IsNonInteractive() {
+			_ = privilege.EnsureSudo()
+		}
 		return []*exec.Cmd{withCleanEnv(exec.CommandContext(ctx, "sudo", append([]string{"zypper", "update", "-y"}, names...)...))}
 	case "vscode":
 		var cmds []*exec.Cmd
@@ -213,8 +227,24 @@ func buildTopgradeStepCommands(ctx context.Context, mgr string, names []string) 
 	return nil
 }
 
+func wrapPrivilegedCommands(ctx context.Context, cmds []*exec.Cmd, needPriv bool) ([]*exec.Cmd, error) {
+	if !needPriv {
+		return cmds, nil
+	}
+	wrapped := make([]*exec.Cmd, 0, len(cmds))
+	for _, c := range cmds {
+		wc, err := privilege.WrapCommandForPrivilege(ctx, c)
+		if err != nil {
+			return nil, err
+		}
+		wrapped = append(wrapped, wc)
+	}
+	return wrapped, nil
+}
+
 func (a *TieredUpgradeAdapter) UpgradeBatch(ctx context.Context, mgr string, names []string, onEvent shareddomain.EventCallback) error {
 	lowerMgr := strings.ToLower(mgr)
+	needPriv := requiresPrivilegeEscalation(mgr) || usesInternalSudo(mgr, names)
 
 	// Tier 3 direct route: Mole self-update
 	if lowerMgr == "mole" {
@@ -228,6 +258,11 @@ func (a *TieredUpgradeAdapter) UpgradeBatch(ctx context.Context, mgr string, nam
 		if len(tgCmds) == 0 {
 			return fmt.Errorf("topgrade executable not found in PATH")
 		}
+		tgCmds, err := wrapPrivilegedCommands(ctx, tgCmds, needPriv)
+		if err != nil {
+			onEvent(shareddomain.UpgradeEvent{Type: "log", Message: "⚠️ " + err.Error()})
+			return err
+		}
 		return runCommandsWithBuffering(tgCmds, len(names) <= 1, onEvent)
 	}
 
@@ -237,6 +272,14 @@ func (a *TieredUpgradeAdapter) UpgradeBatch(ctx context.Context, mgr string, nam
 	var mpmErr error
 	if lowerMgr != "apm" {
 		mpmCmd = buildMPMCommand(ctx, mgr, names)
+		if needPriv {
+			var wrapErr error
+			mpmCmd, wrapErr = privilege.WrapCommandForPrivilege(ctx, mpmCmd)
+			if wrapErr != nil {
+				onEvent(shareddomain.UpgradeEvent{Type: "log", Message: "⚠️ " + wrapErr.Error()})
+				return wrapErr
+			}
+		}
 		mpmErr = runStreamingCommand(mpmCmd, func(ev shareddomain.UpgradeEvent) {
 			if ev.Type == "log" {
 				mpmLogs = append(mpmLogs, ev.Message)
@@ -253,8 +296,13 @@ func (a *TieredUpgradeAdapter) UpgradeBatch(ctx context.Context, mgr string, nam
 
 	// Tier 2 fallback: Topgrade --only <step> when MPM failed and Topgrade supports the step
 	if tgCmds := buildTopgradeStepCommands(ctx, mgr, names); len(tgCmds) > 0 {
-		if err := runCommandsWithBuffering(tgCmds, false, onEvent); err == nil {
-			return nil
+		if wrappedTg, wrapErr := wrapPrivilegedCommands(ctx, tgCmds, needPriv); wrapErr == nil {
+			if err := runCommandsWithBuffering(wrappedTg, false, onEvent); err == nil {
+				return nil
+			}
+		} else {
+			onEvent(shareddomain.UpgradeEvent{Type: "log", Message: "⚠️ " + wrapErr.Error()})
+			return wrapErr
 		}
 	}
 
@@ -273,5 +321,10 @@ func (a *TieredUpgradeAdapter) UpgradeBatch(ctx context.Context, mgr string, nam
 		return fmt.Errorf("no upgrade command available for manager %s", mgr)
 	}
 
+	fallbackCmds, err := wrapPrivilegedCommands(ctx, fallbackCmds, needPriv)
+	if err != nil {
+		onEvent(shareddomain.UpgradeEvent{Type: "log", Message: "⚠️ " + err.Error()})
+		return err
+	}
 	return runCommandsWithBuffering(fallbackCmds, len(names) <= 1, onEvent)
 }

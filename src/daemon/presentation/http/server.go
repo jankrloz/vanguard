@@ -202,10 +202,11 @@ func (s *Server) broadcastEvent(event domain.UpgradeEvent) {
 
 func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	sudoActive := privilege.IsSudoActive()
+	touchIDReady := privilege.HasTouchIDConfigured()
 
 	version := s.cfg.Version
 	if version == "" {
-		version = "0.6.1"
+		version = "0.6.2"
 	}
 
 	s.resultMu.RLock()
@@ -228,6 +229,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		"status":          "ok",
 		"version":         version,
 		"sudo_active":     sudoActive,
+		"touch_id_ready":  touchIDReady,
 		"platform":        runtime.GOOS,
 		"timestamp":       time.Now().Format(time.RFC3339),
 		"last_scan_at":    lastScanStr,

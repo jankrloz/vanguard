@@ -76,6 +76,7 @@ export interface SystemStatus {
   status: string;
   version?: string;
   sudo_active: boolean;
+  touch_id_ready?: boolean;
   platform: string;
   timestamp: string;
 }

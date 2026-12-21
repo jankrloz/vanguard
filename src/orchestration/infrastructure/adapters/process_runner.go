@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 
@@ -44,6 +45,23 @@ func requiresPrivilegeEscalation(mgr string) bool {
 		}
 	}
 
+	return false
+}
+
+// usesInternalSudo reports whether a manager invokes sudo internally (so wrapping
+// via Touch ID PTY / non-interactive fail-fast is needed without passing --sudo to mpm).
+func usesInternalSudo(mgr string, names []string) bool {
+	switch strings.ToLower(mgr) {
+	case "mas":
+		return runtime.GOOS == "darwin"
+	case "topgrade":
+		for _, n := range names {
+			ln := strings.ToLower(n)
+			if ln == "system" || ln == "tailscale" {
+				return true
+			}
+		}
+	}
 	return false
 }
 

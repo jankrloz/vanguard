@@ -222,13 +222,13 @@ func Stop() error {
 	return fmt.Errorf("launchctl bootout failed: %w (%s)", err, strings.TrimSpace(string(out)))
 }
 
-// Restart restarts the running LaunchAgent, or starts it if not currently loaded.
+// Restart reloads and restarts the LaunchAgent so plist updates always take effect.
 func Restart() error {
 	if runtime.GOOS != "darwin" {
 		return fmt.Errorf("launchd is only supported on macOS (current platform: %s)", runtime.GOOS)
 	}
-	if err := exec.Command("launchctl", "kickstart", "-k", launchdService()).Run(); err == nil {
-		return nil
+	if err := Stop(); err != nil {
+		return err
 	}
 	return Start()
 }

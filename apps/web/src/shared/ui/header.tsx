@@ -78,6 +78,12 @@ export const Header: FC<HeaderProps> = ({
               <span className="text-zinc-400">Elevation Keepalive:</span>
               <span className="text-emerald-400 font-medium">Active</span>
             </>
+          ) : status?.touch_id_ready ? (
+            <>
+              <ShieldCheck className="w-3.5 h-3.5 text-cyan-400" />
+              <span className="text-zinc-400">Elevation:</span>
+              <span className="text-cyan-400 font-medium">Touch ID Ready</span>
+            </>
           ) : (
             <>
               <ShieldAlert className="w-3.5 h-3.5 text-amber-400" />

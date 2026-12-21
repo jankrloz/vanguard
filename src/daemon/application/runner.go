@@ -35,7 +35,7 @@ func Run(ctx context.Context, cfg RunnerConfig) error {
 		cfg.Interval = time.Hour
 	}
 	if cfg.Version == "" {
-		cfg.Version = "0.6.1"
+		cfg.Version = "0.6.2"
 	}
 	if cfg.Scanner == nil {
 		return fmt.Errorf("daemon scanner not configured")

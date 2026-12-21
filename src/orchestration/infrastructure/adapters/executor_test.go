@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -12,6 +13,7 @@ import (
 	orchdomain "github.com/jankrloz/vanguard/src/orchestration/domain"
 	"github.com/jankrloz/vanguard/src/orchestration/infrastructure/persistence/history"
 	domain "github.com/jankrloz/vanguard/src/shared/domain"
+	"github.com/jankrloz/vanguard/src/shared/infrastructure/privilege"
 )
 
 func newTestExecutor() *orchapp.Executor {
@@ -464,4 +466,40 @@ func TestExecuteTopgradeFailureAndSuccess(t *testing.T) {
 			t.Fatalf("unexpected topgrade success events: %+v", events)
 		}
 	})
+}
+
+func TestMASNonInteractiveFailsFast(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("mas internal sudo wrapping applies to macOS")
+	}
+	if privilege.IsSudoActive() {
+		t.Skip("sudo credentials are already active on this host")
+	}
+
+	t.Setenv("VANGUARD_STATE_DIR", t.TempDir())
+	t.Setenv("VANGUARD_NONINTERACTIVE", "1")
+
+	execEngine := newTestExecutor()
+	err := execEngine.ExecuteUpgrades(context.Background(), []domain.Package{
+		{
+			ID:             "mas:490179405",
+			Name:           "490179405",
+			Manager:        "mas",
+			CurrentVersion: "9.75.1",
+			LatestVersion:  "9.76.1",
+			ChangeType:     domain.ChangeMinor,
+			Safe:           true,
+		},
+	}, func(domain.UpgradeEvent) {})
+	if err == nil {
+		t.Fatalf("expected non-interactive mas upgrade to fail fast")
+	}
+
+	entries, histErr := history.ReadRecent(5)
+	if histErr != nil {
+		t.Fatalf("ReadRecent: %v", histErr)
+	}
+	if len(entries) != 1 || entries[0].Status != "failed" || !strings.Contains(entries[0].Message, "non-interactive") {
+		t.Fatalf("expected failed mas history entry with non-interactive reason, got %+v", entries)
+	}
 }

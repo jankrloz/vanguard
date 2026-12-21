@@ -56,6 +56,8 @@ func formatPackageRow(p domain.Package, mgrWidth, nameWidth, verWidth int) strin
 		badge = ui.BadgeCVE(p.Vulnerabilities[0].ID, p.MaxSeverity)
 	} else if p.ChangeType == domain.ChangeMajor {
 		badge = ui.BadgeMajor()
+	} else if !p.Safe {
+		badge = ui.BadgeManual()
 	}
 
 	pinBadge := ""
@@ -346,6 +348,19 @@ func runCheck(ctx context.Context, args []string) int {
 	return 0
 }
 
+func candidateNeedsPrivilege(p domain.Package) bool {
+	switch strings.ToLower(p.Manager) {
+	case "mas":
+		return runtime.GOOS == "darwin"
+	case "gem", "apt", "aptitude", "dnf", "dnf5", "pacman", "zypper", "apk", "emerge":
+		return true
+	case "topgrade":
+		ln := strings.ToLower(p.Name)
+		return ln == "system" || ln == "tailscale"
+	}
+	return false
+}
+
 func runApply(ctx context.Context, args []string) int {
 	fs := flag.NewFlagSet("apply", flag.ExitOnError)
 	secOnly := fs.Bool("security-only", false, "Upgrade only packages fixing known CVEs")
@@ -363,7 +378,6 @@ func runApply(ctx context.Context, args []string) int {
 
 	fmt.Print(ui.Banner(Version, runtime.GOOS+"/"+runtime.GOARCH))
 
-	_ = privilege.EnsureSudo()
 	_ = config.EnsureMPMConfig()
 
 	stopSpinner := ui.StartSpinner("Scanning packages across registries for update candidates")
@@ -453,6 +467,12 @@ func runApply(ctx context.Context, args []string) int {
 	}
 
 	fmt.Printf("\n  %s\n", ui.StyleCyanBold.Render("Executing upgrades..."))
+	for _, p := range candidates {
+		if candidateNeedsPrivilege(p) {
+			privilege.PrimeWithKeepAlive(ctx, 40*time.Second)
+			break
+		}
+	}
 	execEngine := newExecutor()
 	totalCandidates := len(candidates)
 	completedCount := 0
@@ -646,7 +666,7 @@ func runSweep(ctx context.Context, args []string) int {
 	fmt.Printf("  %s\n", ui.StyleZinc.Render("• Shell frameworks, editor extensions, containers"))
 	fmt.Printf("  %s\n\n", ui.StyleZinc.Render("• macOS App Store & system package caches"))
 
-	_ = privilege.EnsureSudo()
+	privilege.PrimeWithKeepAlive(ctx, 40*time.Second)
 	_ = config.EnsureMPMConfig()
 
 	execEngine := newExecutor()
@@ -685,7 +705,7 @@ func runDoctor(ctx context.Context, args []string) int {
 	fmt.Printf("  %s\n", ui.StyleWhiteBold.Render("Package Manager Health Diagnostics (MPM Doctor)"))
 	fmt.Printf("  %s\n\n", ui.StyleSubtle.Render(strings.Repeat("─", 76)))
 
-	_ = privilege.EnsureSudo()
+	privilege.PrimeWithKeepAlive(ctx, 40*time.Second)
 	_ = config.EnsureMPMConfig()
 
 	execEngine := newExecutor()
@@ -724,7 +744,7 @@ func runAudit(ctx context.Context, args []string) int {
 	fmt.Printf("  %s\n", ui.StyleWhiteBold.Render("Host Security Posture Audit (Raccoon / rcc)"))
 	fmt.Printf("  %s\n\n", ui.StyleSubtle.Render(strings.Repeat("─", 76)))
 
-	_ = privilege.EnsureSudo()
+	privilege.PrimeWithKeepAlive(ctx, 40*time.Second)
 
 	execEngine := newExecutor()
 	err := execEngine.ExecuteAudit(ctx, args, func(ev domain.UpgradeEvent) {
@@ -751,7 +771,7 @@ func runClean(ctx context.Context, args []string) int {
 	fmt.Printf("  %s\n", ui.StyleWhiteBold.Render("System & Package Cache Cleanup (MPM + Topgrade + Mole)"))
 	fmt.Printf("  %s\n\n", ui.StyleSubtle.Render(strings.Repeat("─", 76)))
 
-	_ = privilege.EnsureSudo()
+	privilege.PrimeWithKeepAlive(ctx, 40*time.Second)
 	_ = config.EnsureMPMConfig()
 
 	execEngine := newExecutor()
@@ -806,7 +826,7 @@ func runRestore(ctx context.Context, args []string) int {
 		return 1
 	}
 
-	_ = privilege.EnsureSudo()
+	privilege.PrimeWithKeepAlive(ctx, 40*time.Second)
 	_ = config.EnsureMPMConfig()
 
 	execEngine := newExecutor()

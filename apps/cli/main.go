@@ -27,7 +27,7 @@ import (
 	"github.com/jankrloz/vanguard/src/shared/infrastructure/privilege"
 )
 
-var Version = "0.6.1"
+var Version = "0.6.2"
 
 func newScanner() *invapp.Scanner {
 	return invapp.NewScanner(
