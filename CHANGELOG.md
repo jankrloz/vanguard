@@ -1,3 +1,9 @@
+## [0.6.2](https://github.com/jankrloz/vanguard/compare/v0.6.1...v0.6.2) (2026-12-21)
+
+### Bug Fixes
+
+* **privilege,cli,daemon,web:** enable Touch ID PTY elevation, fail-fast non-interactive, keepalive, and MANUAL badge ([5df5f0a](https://github.com/jankrloz/vanguard/commit/5df5f0afb5f967d144df18ba03d0b9505e0d7ce5))
+
 ## [0.6.1](https://github.com/jankrloz/vanguard/compare/v0.6.0...v0.6.1) (2026-12-18)
 
 ### Bug Fixes
