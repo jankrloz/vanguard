@@ -130,6 +130,44 @@ pub fn stop_daemon(child_pid: &Arc<Mutex<Option<u32>>>) -> Result<(), String> {
     }
 }
 
+pub fn restart_daemon(child_pid: &Arc<Mutex<Option<u32>>>) -> Result<(), String> {
+    if let Some(bin) = find_vanguard_binary() {
+        if let Ok(output) = Command::new(&bin).args(["daemon", "restart"]).output() {
+            if output.status.success() {
+                return Ok(());
+            }
+        }
+    }
+    let _ = stop_daemon(child_pid);
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    start_daemon(child_pid)
+}
+
+pub fn daemon_log_path() -> Option<PathBuf> {
+    if let Some(dir) = env::var_os("VANGUARD_LOG_DIR").filter(|s| !s.is_empty()) {
+        return Some(PathBuf::from(dir).join("daemon.out.log"));
+    }
+    let home = env::var_os("HOME")?;
+    Some(PathBuf::from(home).join("Library/Logs/vanguard/daemon.out.log"))
+}
+
+pub fn open_daemon_logs() -> Result<(), String> {
+    let path = daemon_log_path().ok_or_else(|| "Unable to locate daemon log directory".to_string())?;
+    if !path.exists() {
+        return Err(format!("Daemon log file not found at {}", path.display()));
+    }
+    #[cfg(target_os = "macos")]
+    let status = Command::new("open").arg(&path).status();
+    #[cfg(not(target_os = "macos"))]
+    let status = Command::new("xdg-open").arg(&path).status();
+
+    match status {
+        Ok(s) if s.success() => Ok(()),
+        Ok(s) => Err(format!("Failed to open logs (exit status {s})")),
+        Err(e) => Err(format!("Failed to open logs: {e}")),
+    }
+}
+
 fn send_sigterm(pid: u32) {
     let _ = Command::new("/bin/kill")
         .args(["-TERM", &pid.to_string()])

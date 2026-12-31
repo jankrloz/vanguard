@@ -206,7 +206,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 
 	version := s.cfg.Version
 	if version == "" {
-		version = "0.6.2"
+		version = "0.7.0"
 	}
 
 	s.resultMu.RLock()
@@ -526,9 +526,17 @@ type configPackagesDTO struct {
 	IgnoredManagers []string `json:"ignored_managers"`
 }
 
+type configDaemonDTO struct {
+	Interval         string `json:"interval"`
+	Port             int    `json:"port"`
+	NotifyOnCVEs     bool   `json:"notify_on_cves"`
+	NotifyOnOutdated bool   `json:"notify_on_outdated"`
+}
+
 type configDTO struct {
 	Security configSecurityDTO `json:"security"`
 	Packages configPackagesDTO `json:"packages"`
+	Daemon   configDaemonDTO   `json:"daemon"`
 }
 
 func toConfigDTO(cfg config.Config) configDTO {
@@ -540,6 +548,14 @@ func toConfigDTO(cfg config.Config) configDTO {
 	if ignored == nil {
 		ignored = []string{}
 	}
+	interval := strings.TrimSpace(cfg.Daemon.Interval)
+	if interval == "" {
+		interval = "1h"
+	}
+	port := cfg.Daemon.Port
+	if port <= 0 {
+		port = 9099
+	}
 	return configDTO{
 		Security: configSecurityDTO{
 			MinSeverity:   cfg.Security.MinSeverity,
@@ -548,6 +564,12 @@ func toConfigDTO(cfg config.Config) configDTO {
 		Packages: configPackagesDTO{
 			Pinned:          pinned,
 			IgnoredManagers: ignored,
+		},
+		Daemon: configDaemonDTO{
+			Interval:         interval,
+			Port:             port,
+			NotifyOnCVEs:     cfg.Daemon.NotifyOnCVEs,
+			NotifyOnOutdated: cfg.Daemon.NotifyOnOutdated,
 		},
 	}
 }
@@ -615,8 +637,15 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 				AutoSelectCVE *bool   `json:"auto_select_cve"`
 			} `json:"security"`
 			Packages *struct {
+				Pinned          *[]string `json:"pinned"`
 				IgnoredManagers *[]string `json:"ignored_managers"`
 			} `json:"packages"`
+			Daemon *struct {
+				Interval         *string `json:"interval"`
+				Port             *int    `json:"port"`
+				NotifyOnCVEs     *bool   `json:"notify_on_cves"`
+				NotifyOnOutdated *bool   `json:"notify_on_outdated"`
+			} `json:"daemon"`
 			MinSeverity     *string   `json:"min_severity"`
 			AutoSelectCVE   *bool     `json:"auto_select_cve"`
 			IgnoredManagers *[]string `json:"ignored_managers"`
@@ -633,6 +662,7 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 		}
 
 		changed := false
+		scanAffectedChanged := false
 
 		var minSevPtr *string
 		if req.Security != nil && req.Security.MinSeverity != nil {
@@ -649,6 +679,7 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 			if cfg.Security.MinSeverity != sev {
 				cfg.Security.MinSeverity = sev
 				changed = true
+				scanAffectedChanged = true
 			}
 		}
 
@@ -661,6 +692,16 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 		if autoSelectPtr != nil && cfg.Security.AutoSelectCVE != *autoSelectPtr {
 			cfg.Security.AutoSelectCVE = *autoSelectPtr
 			changed = true
+			scanAffectedChanged = true
+		}
+
+		if req.Packages != nil && req.Packages.Pinned != nil {
+			cleaned := cleanStringList(*req.Packages.Pinned)
+			if !stringSlicesEqual(cfg.Packages.Pinned, cleaned) {
+				cfg.Packages.Pinned = cleaned
+				changed = true
+				scanAffectedChanged = true
+			}
 		}
 
 		var ignoredPtr *[]string
@@ -674,6 +715,43 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 			if !stringSlicesEqual(cfg.Packages.IgnoredManagers, cleaned) {
 				cfg.Packages.IgnoredManagers = cleaned
 				changed = true
+				scanAffectedChanged = true
+			}
+		}
+
+		intervalChanged := false
+		if req.Daemon != nil {
+			if req.Daemon.Interval != nil {
+				raw := strings.TrimSpace(*req.Daemon.Interval)
+				d, parseErr := time.ParseDuration(raw)
+				if parseErr != nil || d <= 0 {
+					writeJSONError(w, fmt.Sprintf("invalid daemon interval %q", *req.Daemon.Interval), http.StatusBadRequest)
+					return
+				}
+				if cfg.Daemon.Interval != raw {
+					cfg.Daemon.Interval = raw
+					changed = true
+					intervalChanged = true
+				}
+			}
+			if req.Daemon.Port != nil {
+				p := *req.Daemon.Port
+				if p < 1 || p > 65535 {
+					writeJSONError(w, fmt.Sprintf("invalid daemon port %d (expected 1-65535)", p), http.StatusBadRequest)
+					return
+				}
+				if cfg.Daemon.Port != p {
+					cfg.Daemon.Port = p
+					changed = true
+				}
+			}
+			if req.Daemon.NotifyOnCVEs != nil && cfg.Daemon.NotifyOnCVEs != *req.Daemon.NotifyOnCVEs {
+				cfg.Daemon.NotifyOnCVEs = *req.Daemon.NotifyOnCVEs
+				changed = true
+			}
+			if req.Daemon.NotifyOnOutdated != nil && cfg.Daemon.NotifyOnOutdated != *req.Daemon.NotifyOnOutdated {
+				cfg.Daemon.NotifyOnOutdated = *req.Daemon.NotifyOnOutdated
+				changed = true
 			}
 		}
 
@@ -683,7 +761,12 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			s.resultMu.Lock()
-			s.lastResult = nil
+			if scanAffectedChanged {
+				s.lastResult = nil
+			}
+			if intervalChanged {
+				s.daemonInterval = cfg.Daemon.Interval
+			}
 			s.resultMu.Unlock()
 		}
 

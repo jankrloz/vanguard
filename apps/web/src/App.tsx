@@ -28,6 +28,20 @@ import type {
 
 export type { OperationType };
 
+const MAX_LOG_EVENTS = 500;
+const FILTER_TARGETS = new Set<FilterType>([
+  "all",
+  "security",
+  "safe",
+  "major",
+  "pinned",
+  "queued",
+]);
+
+interface VanguardWindow extends Window {
+  __VANGUARD_INITIAL_NAV__?: string;
+}
+
 export function App() {
   const [status, setStatus] = useState<SystemStatus | null>(null);
   const [packages, setPackages] = useState<Package[]>([]);
@@ -44,6 +58,7 @@ export function App() {
   const [isUpgrading, setIsUpgrading] = useState(false);
   const [activeOperation, setActiveOperation] = useState<OperationType>(null);
   const activeOperationRef = useRef<OperationType>(null);
+  const hasExplicitNavigationRef = useRef(false);
   const [confirmAction, setConfirmAction] = useState<"clean" | "topgrade" | null>(null);
   const [activeManager, setActiveManager] = useState<string | null>(null);
   const [completedManagers, setCompletedManagers] = useState<Record<string, "ok" | "failed">>({});
@@ -57,6 +72,27 @@ export function App() {
   const setOperation = useCallback((op: OperationType) => {
     activeOperationRef.current = op;
     setActiveOperation(op);
+  }, []);
+
+  const applyNavigationTarget = useCallback((rawTarget?: string | null) => {
+    const target = (rawTarget || "").trim().toLowerCase();
+    if (!target) return;
+    if (target === "history") {
+      setIsConfigOpen(false);
+      setIsHistoryOpen(true);
+      return;
+    }
+    if (target === "settings") {
+      setIsHistoryOpen(false);
+      setIsConfigOpen(true);
+      return;
+    }
+    if (FILTER_TARGETS.has(target as FilterType)) {
+      hasExplicitNavigationRef.current = true;
+      setIsHistoryOpen(false);
+      setIsConfigOpen(false);
+      setActiveFilter(target as FilterType);
+    }
   }, []);
 
   // Load status and packages
@@ -87,8 +123,11 @@ export function App() {
       };
       setSummary(calculatedSummary);
 
-      // Default filter priority: Critical/CVEs first, then Safe, else All
+      // Default filter priority: Critical/CVEs first, then Safe (only when no explicit target set)
       setActiveFilter((current) => {
+        if (hasExplicitNavigationRef.current) {
+          return current;
+        }
         if (current === "all" || current === "security" || current === "safe") {
           return hasSecurity ? "security" : "safe";
         }
@@ -112,7 +151,10 @@ export function App() {
         return;
       }
 
-      setEvents((prev) => [...prev, event]);
+      setEvents((prev) => {
+        const next = [...prev, event];
+        return next.length > MAX_LOG_EVENTS ? next.slice(next.length - MAX_LOG_EVENTS) : next;
+      });
       setIsLogOpen(true);
 
       if (event.type === "start") {
@@ -155,6 +197,47 @@ export function App() {
       unsubscribe();
     };
   }, [loadData, setOperation]);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) {
+      return;
+    }
+
+    const win = window as VanguardWindow;
+    if (win.__VANGUARD_INITIAL_NAV__) {
+      applyNavigationTarget(win.__VANGUARD_INITIAL_NAV__);
+      delete win.__VANGUARD_INITIAL_NAV__;
+    }
+
+    void import("@tauri-apps/api/core")
+      .then(({ invoke }) => invoke<string | null>("take_pending_navigation"))
+      .then((pending) => {
+        if (pending) applyNavigationTarget(pending);
+      })
+      .catch(() => null);
+
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    void import("@tauri-apps/api/event")
+      .then(({ listen }) =>
+        listen<string>("vanguard:navigate", (ev) => {
+          applyNavigationTarget(ev.payload);
+        }),
+      )
+      .then((fn) => {
+        if (disposed) {
+          fn();
+        } else {
+          unlisten = fn;
+        }
+      })
+      .catch(() => null);
+
+    return () => {
+      disposed = true;
+      if (unlisten) unlisten();
+    };
+  }, [applyNavigationTarget]);
 
   // Toggle selection
   const handleTogglePackage = (id: string) => {
@@ -477,7 +560,10 @@ export function App() {
           activeFilter={activeFilter}
           isScanning={isScanning}
           isUpgrading={isUpgrading}
-          onFilterChange={setActiveFilter}
+          onFilterChange={(f) => {
+            hasExplicitNavigationRef.current = true;
+            setActiveFilter(f);
+          }}
         />
 
         {/* Package Table & Controls */}
@@ -491,7 +577,10 @@ export function App() {
           completedManagers={completedManagers}
           completedPackages={completedPackages}
           isModalOpen={isHistoryOpen || isConfigOpen}
-          onFilterChange={setActiveFilter}
+          onFilterChange={(f) => {
+            hasExplicitNavigationRef.current = true;
+            setActiveFilter(f);
+          }}
           onTogglePackage={handleTogglePackage}
           onTogglePin={handleTogglePin}
           onSelectSafe={handleSelectSafe}
@@ -573,7 +662,9 @@ export function App() {
       <SettingsModal
         isOpen={isConfigOpen}
         onClose={() => setIsConfigOpen(false)}
-        onSaved={() => void loadData(true)}
+        onSaved={(needsRescan) => {
+          if (needsRescan) void loadData(true);
+        }}
       />
     </div>
   );

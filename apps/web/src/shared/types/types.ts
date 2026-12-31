@@ -70,6 +70,12 @@ export interface VanguardConfig {
     pinned: string[];
     ignored_managers: string[];
   };
+  daemon: {
+    interval: string;
+    port: number;
+    notify_on_cves: boolean;
+    notify_on_outdated: boolean;
+  };
 }
 
 export interface SystemStatus {
@@ -79,6 +85,10 @@ export interface SystemStatus {
   touch_id_ready?: boolean;
   platform: string;
   timestamp: string;
+  last_scan_at?: string;
+  next_scan_at?: string;
+  daemon_interval?: string;
+  has_cached_scan?: boolean;
 }
 
 export interface HistoryEntry {

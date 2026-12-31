@@ -8,12 +8,12 @@ import (
 	"flag"
 	"fmt"
 	"os"
-	"os/exec"
 	"runtime"
 	"strings"
 	"time"
 
 	ui "github.com/jankrloz/vanguard/apps/cli/presentation/terminal"
+	daemon "github.com/jankrloz/vanguard/src/daemon/infrastructure"
 	"github.com/jankrloz/vanguard/src/orchestration/infrastructure/persistence/history"
 	domain "github.com/jankrloz/vanguard/src/shared/domain"
 	"github.com/jankrloz/vanguard/src/shared/infrastructure/config"
@@ -632,10 +632,7 @@ func runMonitor(ctx context.Context, args []string) int {
 			msg := fmt.Sprintf("%d urgent security CVE fixes available across your packages.", res.Summary.SecurityFixCount)
 			fmt.Printf("  %s\n", ui.StyleRoseBold.Render("🚨 ALERT: "+msg))
 
-			if runtime.GOOS == "darwin" {
-				script := fmt.Sprintf(`display notification %q with title "Vanguard Security Shield" sound name "Ping"`, msg)
-				_ = exec.Command("osascript", "-e", script).Run()
-			}
+			_ = daemon.SendDesktopNotification("Vanguard Security Shield", msg)
 		} else {
 			fmt.Printf("  %s\n", ui.StyleEmeraldBold.Render(fmt.Sprintf("✓ System clean (%d outdated packages, 0 CVEs)", res.Summary.TotalPackages)))
 		}

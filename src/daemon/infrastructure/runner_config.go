@@ -7,6 +7,7 @@ import (
 	"time"
 
 	daemonapp "github.com/jankrloz/vanguard/src/daemon/application"
+	"github.com/jankrloz/vanguard/src/shared/infrastructure/config"
 	shareddomain "github.com/jankrloz/vanguard/src/shared/domain"
 )
 
@@ -38,6 +39,7 @@ func RunnerConfigFromConfig(cfg shareddomain.Config, version string) daemonapp.R
 		Interval:         interval,
 		NotifyOnCVEs:     cfg.Daemon.NotifyOnCVEs,
 		NotifyOnOutdated: cfg.Daemon.NotifyOnOutdated,
+		ConfigStore:      config.NewFileStore(),
 		StateStore:       NewFileStateStore(),
 		Notifier:         SendDesktopNotification,
 	}

@@ -428,6 +428,73 @@ func TestConfigEndpoints(t *testing.T) {
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("POST /api/config invalid severity = %d, want 400: %s", w.Code, w.Body.String())
 	}
+
+	// Verify daemon defaults returned by GET /api/config
+	req = httptest.NewRequest(http.MethodGet, "/api/config", nil)
+	w = httptest.NewRecorder()
+	srv.ServeHTTP(w, req)
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode GET /api/config daemon defaults: %v", err)
+	}
+	if got.Daemon.Interval != "1h" || got.Daemon.Port != 9099 || !got.Daemon.NotifyOnCVEs || !got.Daemon.NotifyOnOutdated {
+		t.Fatalf("unexpected default daemon config: %+v", got.Daemon)
+	}
+
+	// Prime scan cache, then update ONLY daemon fields -> must NOT invalidate cache
+	req = httptest.NewRequest(http.MethodGet, "/api/outdated", nil)
+	w = httptest.NewRecorder()
+	srv.ServeHTTP(w, req)
+	scansBeforeDaemonUpdate := scanner.scanCount
+
+	daemonPayload := `{"daemon":{"interval":"30m","port":9123,"notify_on_cves":false,"notify_on_outdated":false}}`
+	req = httptest.NewRequest(http.MethodPost, "/api/config", bytes.NewBufferString(daemonPayload))
+	w = httptest.NewRecorder()
+	srv.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("POST /api/config daemon = %d, want 200: %s", w.Code, w.Body.String())
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode POST /api/config daemon: %v", err)
+	}
+	if got.Daemon.Interval != "30m" || got.Daemon.Port != 9123 || got.Daemon.NotifyOnCVEs || got.Daemon.NotifyOnOutdated {
+		t.Fatalf("unexpected updated daemon config: %+v", got.Daemon)
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/api/outdated", nil)
+	w = httptest.NewRecorder()
+	srv.ServeHTTP(w, req)
+	if scanner.scanCount != scansBeforeDaemonUpdate {
+		t.Fatalf("daemon-only config update invalidated scan cache: before=%d after=%d", scansBeforeDaemonUpdate, scanner.scanCount)
+	}
+
+	// Update packages.pinned via POST /api/config
+	req = httptest.NewRequest(http.MethodPost, "/api/config", bytes.NewBufferString(`{"packages":{"pinned":[" brew:jq ","brew:jq"]}}`))
+	w = httptest.NewRecorder()
+	srv.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("POST /api/config pinned = %d, want 200: %s", w.Code, w.Body.String())
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode pinned config: %v", err)
+	}
+	if len(got.Packages.Pinned) != 1 || got.Packages.Pinned[0] != "brew:jq" {
+		t.Fatalf("unexpected pinned packages: %+v", got.Packages.Pinned)
+	}
+
+	// Invalid daemon interval and port return 400
+	for _, bad := range []string{
+		`{"daemon":{"interval":"bogus"}}`,
+		`{"daemon":{"interval":"-5m"}}`,
+		`{"daemon":{"port":0}}`,
+		`{"daemon":{"port":70000}}`,
+	} {
+		req = httptest.NewRequest(http.MethodPost, "/api/config", bytes.NewBufferString(bad))
+		w = httptest.NewRecorder()
+		srv.ServeHTTP(w, req)
+		if w.Code != http.StatusBadRequest {
+			t.Errorf("POST /api/config %s = %d, want 400: %s", bad, w.Code, w.Body.String())
+		}
+	}
 }
 
 func TestTauriOriginCORS(t *testing.T) {

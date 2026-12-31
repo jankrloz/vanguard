@@ -230,7 +230,16 @@ func Restart() error {
 	if err := Stop(); err != nil {
 		return err
 	}
-	return Start()
+	var lastErr error
+	for attempt := 1; attempt <= 5; attempt++ {
+		if err := Start(); err == nil {
+			return nil
+		} else {
+			lastErr = err
+		}
+		time.Sleep(time.Duration(attempt) * 250 * time.Millisecond)
+	}
+	return lastErr
 }
 
 // QueryStatus probes the LaunchAgent plist, launchctl, daemon_state.json, and HTTP /api/status.

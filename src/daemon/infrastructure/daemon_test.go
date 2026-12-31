@@ -1,8 +1,10 @@
 package infrastructure
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -176,5 +178,78 @@ func TestRunnerConfigFromConfig(t *testing.T) {
 	rc := RunnerConfigFromConfig(cfg, "0.5.0")
 	if rc.Port != 9099 || rc.Interval != time.Hour || !rc.NotifyOnCVEs || !rc.NotifyOnOutdated {
 		t.Fatalf("unexpected RunnerConfigFromConfig: %+v", rc)
+	}
+	if rc.ConfigStore == nil {
+		t.Fatalf("expected ConfigStore to be wired")
+	}
+}
+
+func TestSendDesktopNotificationDarwinRouting(t *testing.T) {
+	origRunning := isVanguardDesktopRunning
+	origBundle := hasVanguardAppBundle
+	origLookPath := lookPath
+	origRun := runNotifyCmd
+	defer func() {
+		isVanguardDesktopRunning = origRunning
+		hasVanguardAppBundle = origBundle
+		lookPath = origLookPath
+		runNotifyCmd = origRun
+	}()
+
+	var calls [][]string
+	runNotifyCmd = func(name string, args ...string) error {
+		calls = append(calls, append([]string{name}, args...))
+		return nil
+	}
+
+	// 1. Desktop app running -> suppressed (app handles native notifications)
+	isVanguardDesktopRunning = func() bool { return true }
+	hasVanguardAppBundle = func() bool { return true }
+	lookPath = func(string) (string, error) { return "/opt/homebrew/bin/terminal-notifier", nil }
+	if err := sendDesktopNotificationForOS("darwin", "Alert", "Body"); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(calls) != 0 {
+		t.Fatalf("expected no command when Vanguard.app running, got %v", calls)
+	}
+
+	// 2. Desktop app stopped, terminal-notifier present, bundle installed -> activates app
+	isVanguardDesktopRunning = func() bool { return false }
+	hasVanguardAppBundle = func() bool { return true }
+	lookPath = func(string) (string, error) { return "/opt/homebrew/bin/terminal-notifier", nil }
+	if err := sendDesktopNotificationForOS("darwin", "Alert", "Body"); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	wantTN := [][]string{{"/opt/homebrew/bin/terminal-notifier", "-title", "Alert", "-message", "Body", "-group", "io.vanguard.desktop", "-activate", "io.vanguard.desktop"}}
+	if !reflect.DeepEqual(calls, wantTN) {
+		t.Fatalf("calls = %v, want %v", calls, wantTN)
+	}
+
+	// 3. Desktop app stopped, no terminal-notifier, bundle installed -> suppressed (never osascript)
+	calls = nil
+	lookPath = func(string) (string, error) { return "", errors.New("not found") }
+	if err := sendDesktopNotificationForOS("darwin", "Alert", "Body"); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(calls) != 0 {
+		t.Fatalf("expected no osascript fallback when bundle exists, got %v", calls)
+	}
+
+	// 4. Pure headless macOS (no bundle, no terminal-notifier) -> osascript fallback (unless disabled)
+	hasVanguardAppBundle = func() bool { return false }
+	t.Setenv("VANGUARD_DISABLE_OSASCRIPT", "1")
+	if err := sendDesktopNotificationForOS("darwin", "Alert", "Body"); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(calls) != 0 {
+		t.Fatalf("expected suppressed osascript when VANGUARD_DISABLE_OSASCRIPT=1, got %v", calls)
+	}
+
+	t.Setenv("VANGUARD_DISABLE_OSASCRIPT", "")
+	if err := sendDesktopNotificationForOS("darwin", "Alert", "Body"); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(calls) != 1 || calls[0][0] != "osascript" {
+		t.Fatalf("expected osascript fallback on pure headless macOS, got %v", calls)
 	}
 }

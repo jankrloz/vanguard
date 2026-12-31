@@ -17,6 +17,7 @@ type RunnerConfig struct {
 	Interval         time.Duration
 	NotifyOnCVEs     bool
 	NotifyOnOutdated bool
+	ConfigStore      shareddomain.ConfigRepository
 	Scanner          shareddomain.PackageScanner
 	StateStore       daemondomain.StateRepository
 	ServerControl    daemondomain.ServerControl
@@ -35,7 +36,7 @@ func Run(ctx context.Context, cfg RunnerConfig) error {
 		cfg.Interval = time.Hour
 	}
 	if cfg.Version == "" {
-		cfg.Version = "0.6.2"
+		cfg.Version = "0.7.0"
 	}
 	if cfg.Scanner == nil {
 		return fmt.Errorf("daemon scanner not configured")
@@ -70,9 +71,21 @@ func Run(ctx context.Context, cfg RunnerConfig) error {
 	if cfg.ServerControl != nil && state.LastResult != nil {
 		cfg.ServerControl.SetCachedResult(state.LastResult, state.LastScanAt)
 	}
-	if state.NextScanAt.IsZero() {
-		state.NextScanAt = time.Now().UTC()
+
+	nowStart := time.Now().UTC()
+	cacheFresh := state.LastResult != nil && !state.LastScanAt.IsZero() && nowStart.Sub(state.LastScanAt) < cfg.Interval
+	var initialDelay time.Duration
+	if cacheFresh {
+		next := state.LastScanAt.Add(cfg.Interval)
+		state.NextScanAt = next
+		initialDelay = next.Sub(nowStart)
+		if initialDelay <= 0 {
+			initialDelay = time.Millisecond
+		}
+	} else if state.NextScanAt.IsZero() {
+		state.NextScanAt = nowStart
 	}
+
 	if cfg.ServerControl != nil {
 		cfg.ServerControl.SetDaemonMeta(state.NextScanAt, cfg.Interval.String())
 	}
@@ -140,7 +153,16 @@ func Run(ctx context.Context, cfg RunnerConfig) error {
 			cfg.ServerControl.SetCachedResult(res, now)
 		}
 
-		cveAlerts, outdatedAlerts := daemondomain.DiffAndRecordNotifications(state, res, cfg.NotifyOnCVEs, cfg.NotifyOnOutdated)
+		notifyCVEs := cfg.NotifyOnCVEs
+		notifyOutdated := cfg.NotifyOnOutdated
+		if cfg.ConfigStore != nil {
+			if latestCfg, loadErr := cfg.ConfigStore.Load(); loadErr == nil {
+				notifyCVEs = latestCfg.Daemon.NotifyOnCVEs
+				notifyOutdated = latestCfg.Daemon.NotifyOnOutdated
+			}
+		}
+
+		cveAlerts, outdatedAlerts := daemondomain.DiffAndRecordNotifications(state, res, notifyCVEs, notifyOutdated)
 		if cfg.StateStore != nil {
 			_ = cfg.StateStore.Save(state)
 		}
@@ -163,10 +185,16 @@ func Run(ctx context.Context, cfg RunnerConfig) error {
 		})
 	}
 
-	performScan()
+	var firstDelay time.Duration
+	if cacheFresh {
+		firstDelay = initialDelay
+	} else {
+		performScan()
+		firstDelay = cfg.Interval
+	}
 
-	ticker := time.NewTicker(cfg.Interval)
-	defer ticker.Stop()
+	timer := time.NewTimer(firstDelay)
+	defer timer.Stop()
 
 	var runErr error
 loop:
@@ -179,8 +207,9 @@ loop:
 				runErr = err
 			}
 			break loop
-		case <-ticker.C:
+		case <-timer.C:
 			performScan()
+			timer.Reset(cfg.Interval)
 		}
 	}
 
