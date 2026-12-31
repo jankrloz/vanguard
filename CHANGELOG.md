@@ -1,3 +1,9 @@
+## [0.7.0](https://github.com/jankrloz/vanguard/compare/v0.6.2...v0.7.0) (2026-12-31)
+
+### Features
+
+* **desktop,daemon,settings:** add contextual notifications, full menu bar, daemon settings, and lazy webview ([e3856bb](https://github.com/jankrloz/vanguard/commit/e3856bbb2aab49093c4e4d65a15284be0719a38c))
+
 ## [0.6.2](https://github.com/jankrloz/vanguard/compare/v0.6.1...v0.6.2) (2026-12-21)
 
 ### Bug Fixes
